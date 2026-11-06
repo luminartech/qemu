@@ -53,7 +53,7 @@
 #include "hw/tricore/tc4x_timebase.h"
 #include "tc4x_soc.h"
 
-#define TC4X_PSPR_OFFSET    (1 * MiB)
+#define TC4X_PSPR_OFFSET    TC4X_SOC_RAM_PSPR_OFFSET
 /* CPUcs, core 6, lands in segment 1 */
 #define TC4X_CORE_RAM_BASE(c) (0x70000000u - (c) * 0x10000000u)
 #define TC4X_LMU_BASE       0x90000000u
@@ -1357,6 +1357,18 @@ static bool tc4x_soc_add_geth(Tc4xSoc *s, MemoryRegion *sysmem, Error **errp)
 DeviceState *tc4x_soc_geth(Tc4xSoc *s)
 {
     return s->geth;
+}
+
+MemoryRegion *tc4x_soc_ram(Tc4xSoc *s, unsigned ram, hwaddr *base)
+{
+    QEMU_BUILD_BUG_ON(TC4X_SOC_RAM_CORES != TC4X_NUM_CORES);
+    assert(ram < TC4X_SOC_RAM_COUNT);
+    if (ram == TC4X_SOC_RAM_LMU) {
+        *base = TC4X_LMU_BASE;
+        return s->lmu;
+    }
+    *base = TC4X_CORE_RAM_BASE(ram);
+    return s->core_ram[ram];
 }
 
 void tc4x_geth_attach(Tc4xSoc *s, unsigned port, uint8_t addr,

@@ -97,6 +97,23 @@ void tc4x_qspi_unlock(Tc4xSoc *soc);
  */
 DeviceState *tc4x_soc_geth(Tc4xSoc *soc);
 
+/*
+ * The SoC's RAMs: TC4X_SOC_RAM_CORE(c) is the scratch-pad RAM of core c
+ * (its DSPR, then its PSPR from TC4X_SOC_RAM_PSPR_OFFSET), TC4X_SOC_RAM_LMU
+ * the LMU RAM
+ */
+#define TC4X_SOC_RAM_CORES          7
+#define TC4X_SOC_RAM_CORE(c)        (c)
+#define TC4X_SOC_RAM_LMU            TC4X_SOC_RAM_CORES
+#define TC4X_SOC_RAM_COUNT          (TC4X_SOC_RAM_CORES + 1)
+#define TC4X_SOC_RAM_PSPR_OFFSET    (1 * MiB)
+
+/*
+ * RAM @ram (TC4X_SOC_RAM_*) of the realized SoC; *@base gets its address
+ * in system memory
+ */
+MemoryRegion *tc4x_soc_ram(Tc4xSoc *soc, unsigned ram, hwaddr *base);
+
 /* Attach a PHY at MDIO address @addr of GETH0 @port (see tc4x_geth.h) */
 void tc4x_geth_attach(Tc4xSoc *soc, unsigned port, uint8_t addr,
                       const Tc4xGethPhyOps *ops, void *opaque);

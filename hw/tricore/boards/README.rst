@@ -198,6 +198,13 @@ Flash
   ``tc4x_flash_storage_read/write/fill()`` change the contents directly
   and ``tc4x_flash_set_maps()`` arranges the PFLASH read windows.
 
+RAMs
+  ``tc4x_soc_ram()`` gives the scratch-pad RAM of each core and the LMU
+  RAM with their system addresses, for board code that keeps or clears
+  RAM contents across resets.  Board code changes RAM through
+  ``address_space_write()`` at those addresses, which invalidates
+  translated code of the bytes it changes.
+
 DMA
   An object with the ``TYPE_TC4X_DMA_POLICY`` interface
   (``include/hw/tricore/tc4x_dma.h``), set as the SoC's link
