@@ -448,7 +448,15 @@ static MemTxResult stm_page_read(void *opaque, hwaddr off, uint64_t *data,
         return MEMTX_ERROR;
     }
     if (off >= STM_ABS && off + size <= STM_ABS + 8) {
+        /* one sample of the count: a 64-bit load sees both halves at once */
         *data = extract64(stm_now(pg->tb), (off - STM_ABS) * 8, size * 8);
+    } else if (size == 8) {
+        *data = tc4x_sfr_store_access_read(pg->tb->sfr,
+                                           pg->base + stm_page_offset(off),
+                                           4, attrs) |
+                (uint64_t)tc4x_sfr_store_access_read(pg->tb->sfr,
+                                    pg->base + stm_page_offset(off + 4),
+                                    4, attrs) << 32;
     } else {
         *data = tc4x_sfr_store_access_read(pg->tb->sfr,
                                            pg->base + stm_page_offset(off),
@@ -465,17 +473,32 @@ static MemTxResult stm_page_write(void *opaque, hwaddr off, uint64_t val,
     if (tc4x_master_refused(attrs, "tc4x-timebase", pg->base + off, true)) {
         return MEMTX_ERROR;
     }
-    tc4x_sfr_store_access_write(pg->tb->sfr, pg->base + stm_page_offset(off),
-                                val, size, attrs);
+    if (size == 8) {
+        tc4x_sfr_store_access_write(pg->tb->sfr,
+                                    pg->base + stm_page_offset(off),
+                                    (uint32_t)val, 4, attrs);
+        tc4x_sfr_store_access_write(pg->tb->sfr,
+                                    pg->base + stm_page_offset(off + 4),
+                                    val >> 32, 4, attrs);
+    } else {
+        tc4x_sfr_store_access_write(pg->tb->sfr,
+                                    pg->base + stm_page_offset(off),
+                                    val, size, attrs);
+    }
     return MEMTX_OK;
 }
 
+/*
+ * 8-byte accesses are served whole, so that a 64-bit load of ABS (ld.d)
+ * reads both halves of one count, as on silicon; split into two 4-byte
+ * accesses, the halves straddle every carry out of the low word.
+ */
 static const MemoryRegionOps stm_page_ops = {
     .read_with_attrs = stm_page_read,
     .write_with_attrs = stm_page_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 8 },
-    .impl = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
 /*
