@@ -7,7 +7,7 @@
  *
  *   - user LEDs on P03.9 and P03.10, lit while the pin is low (the
  *     GPIO_LED_Button example drives the LED low while the button is
- *     pressed); changes are reported as trace events
+ *     pressed); their pin changes are reported as trace events
  *   - user button on P03.11 to ground, read through the pin's pull-up
  *   - debug UART: ASCLIN0 on P14.0/P14.1, the console
  *   - potentiometer on TMADC0 channel 0
@@ -26,11 +26,16 @@
 #include "qemu/bitops.h"
 #include "qemu/cutils.h"
 #include "qapi/error.h"
+#include "hw/core/irq.h"
 #include "hw/core/resettable.h"
+#include "hw/i2c/i2c.h"
 #include "hw/tricore/tc4x.h"
 #include "hw/tricore/tc4x_board.h"
+#include "hw/tricore/tc4x_i2c.h"
 #include "hw/tricore/tc4x_machine.h"
+#include "hw/tricore/tc4x_ports.h"
 #include "hw/tricore/tc4x_sim_bridge.h"
+#include "hw/tricore/tc4x_tmadc.h"
 #include "migration/vmstate.h"
 #include "system/reset.h"
 #include "trace.h"
@@ -94,71 +99,95 @@ struct KitPhy {
     bool port_up;
 };
 
+/*
+ * The 24AA02E48: the first byte of a write sets the word address, the
+ * rest is data; the upper half is write-protected
+ */
+#define TYPE_KIT_EEPROM     "24aa02e48-eeprom"
+OBJECT_DECLARE_SIMPLE_TYPE(KitEeprom, KIT_EEPROM)
+
+struct KitEeprom {
+    I2CSlave parent_obj;
+
+    uint8_t mem[KIT_EEPROM_SIZE];
+    uint8_t ptr;
+    bool addressed;
+};
+
 struct KitTc4d7Lite {
     Tc4xBoard parent_obj;
 
-    Tc4xSoc *soc;
+    Tc4xPorts *ports;
     KitPhy *phy;
-    uint8_t eeprom[KIT_EEPROM_SIZE];
-    uint8_t eeprom_ptr;
-    bool eeprom_addressed;
 };
 
 /* The node address the EEPROM holds: QEMU's default NIC address */
 static const uint8_t kit_eui48[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 
-static void kit_led_changed(void *opaque, unsigned port, uint32_t old,
-                            uint32_t new)
+/* A LED's pin changed: the LED is lit while the pin is low */
+static void kit_led(void *opaque, int n, int level)
 {
-    static const unsigned pins[] = { KIT_LED1_PIN, KIT_LED2_PIN };
+    trace_tc4x_kit_led(n + 1, !level);
+}
 
-    for (unsigned i = 0; i < ARRAY_SIZE(pins); i++) {
-        if ((old ^ new) & BIT(pins[i])) {
-            trace_tc4x_kit_led(i + 1, !(new & BIT(pins[i])));
-        }
+static int kit_eeprom_event(I2CSlave *i2c, enum i2c_event event)
+{
+    KitEeprom *e = KIT_EEPROM(i2c);
+
+    if (event == I2C_START_SEND) {
+        e->addressed = false;
     }
+    return 0;
 }
 
-static bool kit_eeprom_start(void *opaque, bool read)
+static int kit_eeprom_send(I2CSlave *i2c, uint8_t data)
 {
-    KitTc4d7Lite *k = opaque;
+    KitEeprom *e = KIT_EEPROM(i2c);
 
-    k->eeprom_addressed = read;
-    return true;
-}
-
-/* The first byte of a write sets the word address, the rest is data */
-static void kit_eeprom_write(void *opaque, const uint8_t *data, unsigned len)
-{
-    KitTc4d7Lite *k = opaque;
-
-    for (unsigned i = 0; i < len; i++) {
-        if (!k->eeprom_addressed) {
-            k->eeprom_ptr = data[i];
-            k->eeprom_addressed = true;
-            continue;
+    if (!e->addressed) {
+        e->ptr = data;
+        e->addressed = true;
+    } else {
+        if (e->ptr < KIT_EEPROM_WP_START) {
+            e->mem[e->ptr] = data;
         }
-        if (k->eeprom_ptr < KIT_EEPROM_WP_START) {
-            k->eeprom[k->eeprom_ptr] = data[i];
-        }
-        k->eeprom_ptr++;
+        e->ptr++;
     }
+    return 0;
 }
 
-static void kit_eeprom_read(void *opaque, uint8_t *data, unsigned len)
+static uint8_t kit_eeprom_recv(I2CSlave *i2c)
 {
-    KitTc4d7Lite *k = opaque;
+    KitEeprom *e = KIT_EEPROM(i2c);
 
-    for (unsigned i = 0; i < len; i++) {
-        data[i] = k->eeprom[k->eeprom_ptr++];
-    }
+    return e->mem[e->ptr++];
 }
 
-static const Tc4xI2cSlaveOps kit_eeprom_ops = {
-    .start = kit_eeprom_start,
-    .write = kit_eeprom_write,
-    .read = kit_eeprom_read,
+static void kit_eeprom_init(Object *obj)
+{
+    KitEeprom *e = KIT_EEPROM(obj);
+
+    memset(e->mem, 0xFF, sizeof(e->mem));
+    memcpy(&e->mem[KIT_EEPROM_EUI48], kit_eui48, sizeof(kit_eui48));
+}
+
+static const VMStateDescription vmstate_kit_eeprom = {
+    .name = TYPE_KIT_EEPROM,
+    .unmigratable = 1,
 };
+
+static void kit_eeprom_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    I2CSlaveClass *ic = I2C_SLAVE_CLASS(oc);
+
+    dc->desc = "Microchip 24AA02E48 EEPROM of the TC4D7 lite kit";
+    dc->user_creatable = false;
+    dc->vmsd = &vmstate_kit_eeprom;
+    ic->event = kit_eeprom_event;
+    ic->send = kit_eeprom_send;
+    ic->recv = kit_eeprom_recv;
+}
 
 static void kit_phy_reset_hold(Object *obj, ResetType type)
 {
@@ -259,8 +288,8 @@ static bool kit_sim_run(Tc4xSimCommands *obj, int argc, char **argv,
             g_string_append(out, "err usage: button press|release\n");
             return true;
         }
-        tc4x_gpio_set_input(k->soc, KIT_BUTTON_PORT, KIT_BUTTON_PIN,
-                            strcmp(argv[1], "press") != 0);
+        tc4x_ports_drive(k->ports, KIT_BUTTON_PORT, KIT_BUTTON_PIN,
+                         strcmp(argv[1], "press") != 0);
     } else {    /* link */
         if (argc != 2 || (strcmp(argv[1], "up") && strcmp(argv[1], "down"))) {
             g_string_append(out, "err usage: link up|down\n");
@@ -275,14 +304,28 @@ static bool kit_sim_run(Tc4xSimCommands *obj, int argc, char **argv,
 static void kit_init(Tc4xBoard *board, Tc4xSoc *soc)
 {
     KitTc4d7Lite *k = KIT_TC4D7_LITE(board);
+    static const unsigned leds[] = { KIT_LED1_PIN, KIT_LED2_PIN };
+    g_autofree char *i2c = g_strdup_printf("i2c[%u]", KIT_EEPROM_BUS);
+    g_autofree char *led_out = g_strdup_printf("p%02u-out", KIT_LED_PORT);
+    I2CSlave *eeprom;
 
-    k->soc = soc;
-    tc4x_gpio_add_listener(soc, KIT_LED_PORT, kit_led_changed, k);
-    tc4x_adc_set_volts(soc, KIT_POTI_KERNEL, KIT_POTI_CH, KIT_POTI_VOLTS);
+    k->ports = TC4X_PORTS(object_resolve_path_component(OBJECT(soc),
+                                                        "ports"));
+    for (unsigned i = 0; i < ARRAY_SIZE(leds); i++) {
+        qdev_connect_gpio_out_named(DEVICE(k->ports), led_out, leds[i],
+                                    qemu_allocate_irq(kit_led, k, i));
+    }
+    tc4x_tmadc_set_volts(TC4X_TMADC(object_resolve_path_component(
+                             OBJECT(soc), "tmadc")),
+                         KIT_POTI_KERNEL, KIT_POTI_CH, KIT_POTI_VOLTS);
 
-    memset(k->eeprom, 0xFF, sizeof(k->eeprom));
-    memcpy(&k->eeprom[KIT_EEPROM_EUI48], kit_eui48, sizeof(kit_eui48));
-    tc4x_i2c_attach(soc, KIT_EEPROM_BUS, KIT_EEPROM_ADDR, &kit_eeprom_ops, k);
+    eeprom = i2c_slave_new(TYPE_KIT_EEPROM, KIT_EEPROM_ADDR);
+    object_property_add_child(OBJECT(board), "eeprom", OBJECT(eeprom));
+    i2c_slave_realize_and_unref(eeprom,
+                                tc4x_i2c_bus(TC4X_I2C(
+                                    object_resolve_path_component(
+                                        OBJECT(soc), i2c))),
+                                &error_fatal);
 }
 
 /* The PHY on GETH0 port 0 */
@@ -343,6 +386,12 @@ static const TypeInfo kit_types[] = {
             { TYPE_TC4X_GETH_PHY },
             { }
         },
+    }, {
+        .name = TYPE_KIT_EEPROM,
+        .parent = TYPE_I2C_SLAVE,
+        .instance_size = sizeof(KitEeprom),
+        .instance_init = kit_eeprom_init,
+        .class_init = kit_eeprom_class_init,
     }, {
         .name = TYPE_KIT_TC4D7_LITE,
         .parent = TYPE_TC4X_BOARD,
