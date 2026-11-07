@@ -89,57 +89,18 @@ static void tc4x_add_shm_ram(Tc4xMachineState *m, const char *name,
 }
 
 /*
- * flash-dir: the drive of flash @index is the file DIR/@name, created
- * erased when it does not exist
- */
-static DriveInfo *tc4x_flash_dir_drive(Tc4xMachineState *m, int index,
-                                       const char *name, uint64_t size)
-{
-    g_autofree char *path = g_build_filename(m->flash_dir, name, NULL);
-    struct stat st;
-    int fd;
-
-    if (drive_get(IF_PFLASH, 0, index)) {
-        error_report("tc4x: flash-dir and -drive if=pflash,index=%d both "
-                     "give the %s", index, name);
-        exit(1);
-    }
-    if (g_mkdir_with_parents(m->flash_dir, 0700) < 0) {
-        error_report("tc4x: cannot create flash-dir '%s': %s", m->flash_dir,
-                     strerror(errno));
-        exit(1);
-    }
-    fd = qemu_create(path, O_RDWR, 0600, &error_fatal);
-    if (fstat(fd, &st) < 0 || (!st.st_size && ftruncate(fd, size) < 0)) {
-        error_report("tc4x: cannot create '%s': %s", path, strerror(errno));
-        exit(1);
-    }
-    qemu_close(fd);
-    return drive_new(drive_add(IF_PFLASH, index, path, "format=raw"),
-                     IF_PFLASH, &error_fatal);
-}
-
-/*
  * The drives of the flashes: -drive if=pflash with index 0 (PFLASH) and
- * index 1 (DFLASH), or the files of flash-dir
+ * index 1 (DFLASH)
  */
-static void tc4x_set_flash_drives(Tc4xMachineState *m, DeviceState *soc)
+static void tc4x_set_flash_drives(DeviceState *soc)
 {
-    static const struct {
-        const char *name;
-        uint64_t size;
-    } flashes[] = {
-        { "pflash", TC4X_PFLASH_SIZE },
-        { "dflash", TC4X_DFLASH_SIZE },
-    };
+    static const char *const flashes[] = { "pflash", "dflash" };
 
     for (int i = 0; i < ARRAY_SIZE(flashes); i++) {
-        DriveInfo *dinfo = m->flash_dir ?
-            tc4x_flash_dir_drive(m, i, flashes[i].name, flashes[i].size) :
-            drive_get(IF_PFLASH, 0, i);
+        DriveInfo *dinfo = drive_get(IF_PFLASH, 0, i);
 
         if (dinfo) {
-            qdev_prop_set_drive_err(soc, flashes[i].name,
+            qdev_prop_set_drive_err(soc, flashes[i],
                                     blk_by_legacy_dinfo(dinfo), &error_fatal);
         }
     }
@@ -230,7 +191,7 @@ static void tc4x_init(MachineState *ms)
                                                   in->level));
     }
     qdev_prop_set_array(dev, "port-straps", straps);
-    tc4x_set_flash_drives(m, dev);
+    tc4x_set_flash_drives(dev);
     if (m->shm_dir) {
         if (g_mkdir_with_parents(m->shm_dir, 0700) < 0) {
             error_report("tc4x: cannot create shm-dir '%s': %s", m->shm_dir,
@@ -317,19 +278,6 @@ static void tc4x_set_shm_dir(Object *obj, const char *value, Error **errp)
     m->shm_dir = g_strdup(value);
 }
 
-static char *tc4x_get_flash_dir(Object *obj, Error **errp)
-{
-    return g_strdup(TC4X_MACHINE(obj)->flash_dir);
-}
-
-static void tc4x_set_flash_dir(Object *obj, const char *value, Error **errp)
-{
-    Tc4xMachineState *m = TC4X_MACHINE(obj);
-
-    g_free(m->flash_dir);
-    m->flash_dir = g_strdup(value);
-}
-
 static bool tc4x_get_imprecise_io(Object *obj, Error **errp)
 {
     return TC4X_MACHINE(obj)->imprecise_io;
@@ -375,13 +323,6 @@ static void tc4x_machine_class_init(ObjectClass *oc, const void *data)
                                   tc4x_set_shm_dir);
     object_class_property_set_description(oc, "shm-dir",
         "Directory (e.g. /dev/shm/tc4x) for file-backed shared guest RAM");
-
-    object_class_property_add_str(oc, "flash-dir", tc4x_get_flash_dir,
-                                  tc4x_set_flash_dir);
-    object_class_property_set_description(oc, "flash-dir",
-        "Directory for the PFLASH and DFLASH drives (raw files pflash and "
-        "dflash): files with contents keep them, the images seeding only "
-        "the RAMs");
 
     object_class_property_add_str(oc, "sfr-script", tc4x_get_sfr_script,
                                   tc4x_set_sfr_script);

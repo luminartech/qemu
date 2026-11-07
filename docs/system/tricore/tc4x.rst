@@ -130,11 +130,6 @@ first entry point among them that is not 0.  Machine properties
   machine creates a ``memory-backend-file`` object for each, named after
   the RAM.
 
-``flash-dir=DIR``
-  Keep the program and data flash in the raw files ``DIR/pflash`` and
-  ``DIR/dflash`` across runs, as their drives (see `Flash`_).  Missing
-  files are created erased.
-
 ``imprecise-io=on``
   SFR accesses take effect at the next TB instead of the next instruction
   (no TCG I/O rewind).  Faster for firmware that polls registers in tight
@@ -441,10 +436,11 @@ written through on every change:
       -drive if=pflash,index=0,format=raw,file=pflash.bin \
       -drive if=pflash,index=1,format=raw,file=dflash.bin
 
-``index=0`` is the PFLASH (80 MiB), ``index=1`` the DFLASH (32 MiB); the
-machine property ``flash-dir`` makes the files of a directory these
-drives, and cannot be combined with them.  A drive must be writable.  A
-flash without a drive starts erased and lives in memory.
+``index=0`` is the PFLASH (80 MiB), ``index=1`` the DFLASH (32 MiB); a
+drive of another size stops QEMU.  An erased flash is all zeros, so a
+new drive is a file of zeros of that size, for example ``truncate -s 80M
+pflash.bin``.  A drive must be writable.  A flash without a drive starts
+erased and lives in memory.
 
 When a drive holds anything but erased cells (zeros), the flashes are
 kept and ``-kernel`` images seed only the RAMs; otherwise the images seed

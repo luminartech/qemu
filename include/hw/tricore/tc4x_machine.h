@@ -63,7 +63,6 @@ struct Tc4xMachineState {
     char *sfr_script;
     char *sim_chardev;
     char *shm_dir;
-    char *flash_dir;
     bool imprecise_io;
     bool deterministic;
     uint32_t time_scale;
