@@ -664,6 +664,15 @@ static void dma_run(Tc4xSoc *s, uint32_t ch)
     }
 }
 
+/* Single-mode channels drop HTRE when a hardware-request run ends */
+static void dma_hw_done(Tc4xSoc *s, uint32_t ch)
+{
+    if (!extract32(reg_get(s, dma_reg(ch, DMA_CHCFGR)), 20, 1)) {
+        reg_set(s, dma_tsr(ch), reg_get(s, dma_tsr(ch)) & ~DMA_TSR_HTRE);
+        clear_bit_atomic(ch, s->dma_htre);
+    }
+}
+
 /*
  * Hardware requests (TSR.HTRE): the peripheral keeps requesting, so every
  * linked TCS runs until the list ends or wraps around (circular lists run
@@ -688,10 +697,7 @@ static void dma_run_hw(Tc4xSoc *s, uint32_t ch)
         }
         seen[n++] = next;
     }
-    if (!extract32(reg_get(s, dma_reg(ch, DMA_CHCFGR)), 20, 1)) {
-        reg_set(s, dma_tsr(ch), reg_get(s, dma_tsr(ch)) & ~DMA_TSR_HTRE);
-        clear_bit_atomic(ch, s->dma_htre);
-    }
+    dma_hw_done(s, ch);
 }
 
 /* Channels with hardware requests enabled; callers hold the BQL */
@@ -795,25 +801,52 @@ static bool soc_qspi_dma_armed(void *opaque, unsigned n)
     return false;
 }
 
-static bool soc_qspi_dma_run(void *opaque, unsigned n)
+/*
+ * A receive channel requests while the module's receive FIFO holds words,
+ * so its list stays in step with the frames whatever the length of the
+ * transmit list
+ */
+static void dma_run_hw_rx(Tc4xSoc *s, uint32_t ch, Tc4xQspi *q)
 {
-    Tc4xSoc *s = opaque;
+    uint32_t n = 0;
+    bool unused;
+
+    dma_trace_start(s, ch, true);
+    while (tc4x_qspi_rx_level(q) && n++ < DMA_MAX_CHAIN &&
+           dma_transaction(s, ch, &unused)) {
+        /* the next linked TCS takes the next word */
+    }
+    dma_hw_done(s, ch);
+}
+
+/* Only channels with hardware requests enabled run (dma_htre) */
+static bool soc_qspi_dma_run_side(Tc4xSoc *s, unsigned n, bool tx)
+{
     bool ran = false;
 
-    for (uint32_t ch = 0; ch < DMA_NUM_CH; ch++) {
-        if (qspi_dma_side(s, ch, n, true)) {
-            dma_run_hw(s, ch);
+    for (uint32_t ch = find_first_bit(s->dma_htre, DMA_NUM_CH); ch < DMA_NUM_CH;
+         ch = find_next_bit(s->dma_htre, DMA_NUM_CH, ch + 1)) {
+        if (qspi_dma_side(s, ch, n, tx)) {
+            if (tx) {
+                dma_run_hw(s, ch);
+            } else {
+                dma_run_hw_rx(s, ch, tc4x_soc_qspi(s, n));
+            }
             ran = true;
         }
     }
-    if (ran) {
-        for (uint32_t ch = 0; ch < DMA_NUM_CH; ch++) {
-            if (qspi_dma_side(s, ch, n, false)) {
-                dma_run_hw(s, ch);
-            }
-        }
-    }
     return ran;
+}
+
+static bool soc_qspi_dma_run(void *opaque, unsigned n)
+{
+    Tc4xSoc *s = opaque;
+
+    if (!soc_qspi_dma_run_side(s, n, true)) {
+        return false;
+    }
+    soc_qspi_dma_run_side(s, n, false);
+    return true;
 }
 
 static const Tc4xQspiDmaOps soc_qspi_dma = {

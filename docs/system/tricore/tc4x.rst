@@ -71,8 +71,12 @@ Supported devices
 * QSPI0..7: full-duplex FIFOs, each module the master of an SSI bus with
   16 chip selects; the end of a frame (``BACON.LAST``) releases its chip
   select, and on frames that a CPU drives raises the phase transition
-  request that ``GLOBALCON1`` enables for it; DMA jobs end through phase
-  transition 2 or the move counter
+  request that ``GLOBALCON1`` enables for it.  A core's BACONENTRY write
+  starts the module's hardware-request DMA: the transmit lists run to
+  their end or once around a circular list, then the receive lists while
+  the receive FIFO holds words; a byte or half-word move into DATAENTRY
+  is one transmit word.  DMA jobs end through phase transition 2 or the
+  move counter
 * I2C0..2: each controller the master of an I2C bus; a byte that no slave
   acknowledges sets NACK
 * GETH0 (``hw/net/tc4x_geth.c``), based on the Synopsys DWC Ethernet QoS

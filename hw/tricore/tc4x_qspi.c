@@ -136,6 +136,11 @@ void tc4x_qspi_set_dma(Tc4xQspi *q, const Tc4xQspiDmaOps *ops, void *opaque)
     q->dma_opaque = opaque;
 }
 
+uint32_t tc4x_qspi_rx_level(Tc4xQspi *q)
+{
+    return qatomic_read(&q->rx_level);
+}
+
 static uint32_t qspi_store_get(Tc4xQspi *q, uint32_t off)
 {
     return tc4x_sfr_store_get(q->sfr, tc4x_qspi_base(q->index) + off);
@@ -410,6 +415,15 @@ static MemTxResult tc4x_qspi_write(void *opaque, hwaddr off, uint64_t val,
 
     if (tc4x_master_refused(attrs, "tc4x-qspi", addr, true)) {
         return MEMTX_ERROR;
+    }
+    /*
+     * DMA lists move frames of up to 8 or 16 bits as bytes or half-words
+     * into DATAENTRY (the iLLD's SpiMaster sizes its moves to the data
+     * width): such a write is one transmit word
+     */
+    if (off >= QSPI_REG(DATAENTRY0) && off < QSPI_REG(RXEXIT0) &&
+        !(off & 3) && size < 4) {
+        size = 4;
     }
     if (size != 4 || (off & 3)) {
         if (served) {

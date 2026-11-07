@@ -73,12 +73,15 @@ void tc4x_qspi_bus_unlock(SSIBus *bus);
 bool tc4x_qspi_realize_peripheral(Tc4xQspi *q, DeviceState *dev,
                                   Error **errp);
 
+/* Words in the module's receive FIFO (any thread) */
+uint32_t tc4x_qspi_rx_level(Tc4xQspi *q);
+
 /*
  * The SoC's DMA, which serves the hardware requests of the modules:
  * armed() tells whether a channel with hardware requests enabled moves
  * data to or from module @n (any thread); run() runs those channels'
- * transmit lists and then their receive lists, under the BQL, and returns
- * whether a transmit list ran.
+ * transmit lists and then their receive lists while the receive FIFO
+ * holds words, under the BQL, and returns whether a transmit list ran.
  */
 typedef struct Tc4xQspiDmaOps {
     bool (*armed)(void *opaque, unsigned n);
