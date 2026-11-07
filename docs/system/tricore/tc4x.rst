@@ -10,15 +10,14 @@ data flash, and the on-chip peripherals listed below.  They load TC4Dx
 images from Intel HEX or ELF files.
 
 ``tc4x``
-  The SoC with the board that ``board=NAME`` names (default
-  ``generic``: the SoC alone).
+  The SoC alone, its console on ASCLIN0.
 
 ``kit-tc4d7-lite``
-  The SoC on Infineon's TC4D7 lite kit, the same machine as
-  ``-M tc4x,board=kit-tc4d7-lite``.
+  The SoC on Infineon's TC4D7 lite kit.
 
 Every tc4x machine type derives from the abstract
-``tc4x-common-machine`` and shares its properties (see `Running`_).
+``tc4x-common-machine`` and shares its properties (see `Running`_); a
+board kept outside this tree is another machine type (see `Boards`_).
 
 Quick start
 -----------
@@ -30,7 +29,7 @@ with ``tomli``):
 
   $ mkdir build && cd build
   $ ../configure --target-list=tricore-softmmu && make -j
-  $ ./qemu-system-tricore -M tc4x,board=help
+  $ ./qemu-system-tricore -M help | grep -i tc4
 
 Get a compiler and a program.  The open-source TriCore GCC
 (https://github.com/NoMore201/tricore-gcc-toolchain, ``-mcpu=tc4DAx``)
@@ -116,13 +115,9 @@ Running
 first entry point among them that is not 0.  Machine properties
 (``-M NAME,PROP=VALUE``):
 
-``board=NAME``
-  Board around the SoC (default ``generic``); ``board=help`` lists the
-  boards built in.  ``tc4x`` machine only: the other machines name their
-  board.
-
 ``sfr-script=FILE``
-  File of sim-bridge commands run at machine init, after the board code;
+  File of sim-bridge commands run at machine init, after the board's
+  devices are created;
   a command that fails stops QEMU with the file, the line and the reply.
 
 ``sim-chardev=ID``
@@ -184,10 +179,10 @@ memory regions and interrupt lines):
       /tmadc                  tc4x-tmadc
       /geth                   tc4x-geth
     /sim-bridge               tc4x-sim-bridge
-    /tc4x-board               the board object and its devices
+    /NAME                     the board's devices, for example /phy
 
 No device of the tree is user-creatable: the machine creates the SoC,
-the SoC its children, and the board its own devices.  The sim bridge's
+its children and the board's devices.  The sim bridge's
 ``get`` and ``set`` commands, and QMP ``qom-get`` / ``qom-set``, reach
 every property below by path.
 
@@ -539,14 +534,14 @@ Boards
 ------
 
 A board is the hardware around the SoC: devices on its buses and pins,
-straps, register semantics, and what happens at reset.  Board code is a
-QOM type derived from ``tc4x-board`` (``include/hw/tricore/tc4x_board.h``)
-whose devices are QOM devices linked to the SoC's; a machine type
-derived from ``tc4x-common-machine`` names it.  Boards kept outside this
-tree are built in from ``hw/tricore/boards/``: see
+straps, register semantics, and what happens at reset.  Each board is a
+machine type derived from ``tc4x-common-machine``
+(``include/hw/tricore/tc4x_machine.h``) whose class describes it and
+whose devices are QOM devices linked to the SoC's.  Boards kept outside
+this tree are built in from ``hw/tricore/boards/``: see
 ``hw/tricore/boards/README.rst`` for the board API.
 
-``generic``
+``tc4x``
   The SoC alone: console on ASCLIN0, no inputs and no PHY.
 
 ``kit-tc4d7-lite``
@@ -563,7 +558,7 @@ tree are built in from ``hw/tricore/boards/``: see
     ``adc 0 0 VOLTS`` turns it
   * 2-Kbit EEPROM at I2C0 address 0x50 with an EUI-48 node address
     (52:54:00:12:34:56) at 0xFA
-  * DP83825I Ethernet PHY (``/machine/tc4x-board/phy``) at MDIO address 0
+  * DP83825I Ethernet PHY (``/machine/phy``) at MDIO address 0
     of GETH0 port 0 with the link up at 100 Mbit/s full duplex while the
     cable is plugged (sim-bridge command ``link up|down``) and port 0's
     network link is up.
@@ -593,16 +588,16 @@ The run passes when every ``--expect`` text appears on the console or in
 the output of the trace events that ``--trace`` enables; ``--sim`` sends
 sim-bridge commands while the example runs, one every ``--sim-delay``
 seconds.  Without options it runs ``iLLD_TC4D7_LK_ADS_Printf`` on the
-``generic`` board:
+``tc4x`` machine:
 
 .. code-block:: console
 
   $ scripts/tricore/tc4x-public-example.py --qemu build/qemu-system-tricore
   ...
-  iLLD_TC4D7_LK_ADS_Printf on generic: PASS
+  iLLD_TC4D7_LK_ADS_Printf on tc4x: PASS
 
 These TC4D7 examples pass, unchanged (all but Printf with
-``--board kit-tc4d7-lite``):
+``--machine kit-tc4d7-lite``):
 
 ``iLLD_TC4D7_LK_ADS_Printf``
   (no options)

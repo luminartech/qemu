@@ -8,16 +8,16 @@
 #     GCC linker script), built from its .cproject settings without ADS;
 #   - the compiler: the open-source TriCore GCC,
 #     https://github.com/NoMore201/tricore-gcc-toolchain (TriCore 1.8);
-#   - QEMU: qemu-system-tricore -M tc4x (generic board unless --board names
-#     another, console on ASCLIN0).
+#   - QEMU: qemu-system-tricore -M tc4x (the SoC alone, console on ASCLIN0)
+#     unless --machine names another tc4x machine.
 #
 # The run passes when every expected text appears on the console or in the
 # trace output (--trace enables trace events, e.g. tc4x_kit_led for the LEDs
-# of the kit-tc4d7-lite board).  --sim sends sim-bridge commands to the
+# of the kit-tc4d7-lite machine).  --sim sends sim-bridge commands to the
 # running machine, one every --sim-delay seconds.
 #
 #   scripts/tricore/tc4x-public-example.py --qemu build/qemu-system-tricore
-#   scripts/tricore/tc4x-public-example.py --board kit-tc4d7-lite \
+#   scripts/tricore/tc4x-public-example.py --machine kit-tc4d7-lite \
 #       --example iLLD_TC4D7_LK_ADS_Blinky_LED --trace tc4x_kit_led \
 #       --expect "led 1 on 1" --expect "led 1 on 0"
 #
@@ -123,7 +123,7 @@ def build(example, bindir, out):
     return elf
 
 
-def run_qemu(qemu, elf, board, log, expects, traces, sims, sim_delay,
+def run_qemu(qemu, elf, machine, log, expects, traces, sims, sim_delay,
              timeout):
     """True once every text of expects appears within timeout seconds"""
     console = log.with_suffix(".console")
@@ -133,7 +133,7 @@ def run_qemu(qemu, elf, board, log, expects, traces, sims, sim_delay,
     sim_path = pathlib.Path(sim_dir.name) / "sim"
     for f in (console, trace):
         f.unlink(missing_ok=True)
-    cmd = [qemu, "-M", f"tc4x,board={board}", "-kernel", elf,
+    cmd = [qemu, "-M", machine, "-kernel", elf,
            "-display", "none", "-monitor", "none",
            "-serial", f"file:{console}",
            "-serial", f"unix:{sim_path},server=on,wait=off"]
@@ -177,8 +177,8 @@ def main():
                     help="code_examples/ directory of the public repo")
     ap.add_argument("--example-ref", default="master",
                     help="commit or branch of the public repo")
-    ap.add_argument("--board", default="generic",
-                    help="tc4x board to run the example on")
+    ap.add_argument("--machine", default="tc4x",
+                    help="tc4x machine to run the example on")
     ap.add_argument("--expect", action="append",
                     help="text the console or trace output must show "
                          f"(repeatable, default {DEFAULT_EXPECT!r})")
@@ -206,12 +206,12 @@ def main():
     elf = build(example, bindir.resolve(), work / "build" / args.example)
     expects = args.expect or [DEFAULT_EXPECT]
     log = work / f"{args.example}.log"
-    ok = run_qemu(pathlib.Path(args.qemu).resolve(), elf, args.board, log,
+    ok = run_qemu(pathlib.Path(args.qemu).resolve(), elf, args.machine, log,
                   expects, args.trace, args.sim, args.sim_delay, args.timeout)
     text = log.read_text(errors="replace") if log.exists() else ""
     print(text)
     missing = [e for e in expects if e not in text]
-    print(f"{args.example} on {args.board}: {'PASS' if ok else 'FAIL'}"
+    print(f"{args.example} on {args.machine}: {'PASS' if ok else 'FAIL'}"
           + (f" (not seen: {missing})" if missing else ""))
     return 0 if ok else 1
 

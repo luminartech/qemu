@@ -30,7 +30,6 @@
 #include "hw/core/resettable.h"
 #include "hw/i2c/i2c.h"
 #include "hw/tricore/tc4x.h"
-#include "hw/tricore/tc4x_board.h"
 #include "hw/tricore/tc4x_i2c.h"
 #include "hw/tricore/tc4x_machine.h"
 #include "hw/tricore/tc4x_ports.h"
@@ -79,8 +78,7 @@
 #define DP83825I_PHYID1     0x2000u
 #define DP83825I_PHYID2     0xA140u
 
-#define KIT_NAME            "kit-tc4d7-lite"
-#define TYPE_KIT_TC4D7_LITE TC4X_BOARD_TYPE_NAME(KIT_NAME)
+#define TYPE_KIT_TC4D7_LITE MACHINE_TYPE_NAME("kit-tc4d7-lite")
 OBJECT_DECLARE_SIMPLE_TYPE(KitTc4d7Lite, KIT_TC4D7_LITE)
 
 /*
@@ -115,7 +113,7 @@ struct KitEeprom {
 };
 
 struct KitTc4d7Lite {
-    Tc4xBoard parent_obj;
+    Tc4xMachineState parent_obj;
 
     Tc4xPorts *ports;
     KitPhy *phy;
@@ -301,41 +299,40 @@ static bool kit_sim_run(Tc4xSimCommands *obj, int argc, char **argv,
     return true;
 }
 
-static void kit_init(Tc4xBoard *board, Tc4xSoc *soc)
+static void kit_init(Tc4xMachineState *m)
 {
-    KitTc4d7Lite *k = KIT_TC4D7_LITE(board);
+    KitTc4d7Lite *k = KIT_TC4D7_LITE(m);
+    Object *soc = OBJECT(m->soc);
     static const unsigned leds[] = { KIT_LED1_PIN, KIT_LED2_PIN };
     g_autofree char *i2c = g_strdup_printf("i2c[%u]", KIT_EEPROM_BUS);
     g_autofree char *led_out = g_strdup_printf("p%02u-out", KIT_LED_PORT);
     I2CSlave *eeprom;
 
-    k->ports = TC4X_PORTS(object_resolve_path_component(OBJECT(soc),
-                                                        "ports"));
+    k->ports = TC4X_PORTS(object_resolve_path_component(soc, "ports"));
     for (unsigned i = 0; i < ARRAY_SIZE(leds); i++) {
         qdev_connect_gpio_out_named(DEVICE(k->ports), led_out, leds[i],
                                     qemu_allocate_irq(kit_led, k, i));
     }
-    tc4x_tmadc_set_volts(TC4X_TMADC(object_resolve_path_component(
-                             OBJECT(soc), "tmadc")),
+    tc4x_tmadc_set_volts(TC4X_TMADC(object_resolve_path_component(soc,
+                                                                  "tmadc")),
                          KIT_POTI_KERNEL, KIT_POTI_CH, KIT_POTI_VOLTS);
 
     eeprom = i2c_slave_new(TYPE_KIT_EEPROM, KIT_EEPROM_ADDR);
-    object_property_add_child(OBJECT(board), "eeprom", OBJECT(eeprom));
+    object_property_add_child(OBJECT(m), "eeprom", OBJECT(eeprom));
     i2c_slave_realize_and_unref(eeprom,
                                 tc4x_i2c_bus(TC4X_I2C(
-                                    object_resolve_path_component(
-                                        OBJECT(soc), i2c))),
+                                    object_resolve_path_component(soc, i2c))),
                                 &error_fatal);
 }
 
 /* The PHY on GETH0 port 0 */
-static void kit_wire(Tc4xBoard *board, Tc4xSoc *soc)
+static void kit_wire(Tc4xMachineState *m)
 {
-    KitTc4d7Lite *k = KIT_TC4D7_LITE(board);
+    KitTc4d7Lite *k = KIT_TC4D7_LITE(m);
     DeviceState *phy = qdev_new(TYPE_KIT_PHY);
-    Object *geth = OBJECT(tc4x_soc_geth(soc));
+    Object *geth = OBJECT(tc4x_soc_geth(m->soc));
 
-    object_property_add_child(OBJECT(board), "phy", OBJECT(phy));
+    object_property_add_child(OBJECT(m), "phy", OBJECT(phy));
     qdev_realize_and_unref(phy, NULL, &error_fatal);
     qemu_register_resettable(OBJECT(phy));
     k->phy = KIT_PHY(phy);
@@ -343,7 +340,7 @@ static void kit_wire(Tc4xBoard *board, Tc4xSoc *soc)
     object_property_set_uint(geth, "phy0-addr", KIT_PHY_ADDR, &error_fatal);
 }
 
-static const Tc4xBoardInput kit_inputs[] = {
+static const Tc4xMachineStrap kit_straps[] = {
     { KIT_BUTTON_PORT, KIT_BUTTON_PIN, 1 },     /* released */
 };
 
@@ -351,28 +348,19 @@ static const char *const kit_sim_commands[] = { "button", "link", NULL };
 
 static void kit_class_init(ObjectClass *oc, const void *data)
 {
-    Tc4xBoardClass *bc = TC4X_BOARD_CLASS(oc);
-    Tc4xSimCommandsClass *sc = TC4X_SIM_COMMANDS_CLASS(oc);
-
-    bc->desc = "Infineon AURIX TC4D7 lite kit: LEDs, button, potentiometer, "
-               "EEPROM, Ethernet PHY";
-    bc->console = 0;
-    bc->inputs = kit_inputs;
-    bc->n_inputs = ARRAY_SIZE(kit_inputs);
-    bc->wire = kit_wire;
-    bc->init = kit_init;
-    sc->commands = kit_sim_commands;
-    sc->run = kit_sim_run;
-}
-
-/* -M kit-tc4d7-lite: the tc4x machine with board=kit-tc4d7-lite */
-static void kit_machine_class_init(ObjectClass *oc, const void *data)
-{
     MachineClass *mc = MACHINE_CLASS(oc);
     Tc4xMachineClass *tmc = TC4X_MACHINE_CLASS(oc);
+    Tc4xSimCommandsClass *sc = TC4X_SIM_COMMANDS_CLASS(oc);
 
-    mc->desc = "Infineon AURIX TC4D7 lite kit (KIT_A3G_TC4D7_LITE)";
-    tmc->board = KIT_NAME;
+    mc->desc = "Infineon AURIX TC4D7 lite kit (KIT_A3G_TC4D7_LITE): LEDs, "
+               "button, potentiometer, EEPROM, Ethernet PHY";
+    tmc->console = 0;
+    tmc->straps = kit_straps;
+    tmc->n_straps = ARRAY_SIZE(kit_straps);
+    tmc->wire = kit_wire;
+    tmc->init = kit_init;
+    sc->commands = kit_sim_commands;
+    sc->run = kit_sim_run;
 }
 
 static const TypeInfo kit_types[] = {
@@ -394,17 +382,13 @@ static const TypeInfo kit_types[] = {
         .class_init = kit_eeprom_class_init,
     }, {
         .name = TYPE_KIT_TC4D7_LITE,
-        .parent = TYPE_TC4X_BOARD,
+        .parent = TYPE_TC4X_MACHINE,
         .instance_size = sizeof(KitTc4d7Lite),
         .class_init = kit_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { TYPE_TC4X_SIM_COMMANDS },
             { }
         },
-    }, {
-        .name = MACHINE_TYPE_NAME(KIT_NAME),
-        .parent = TYPE_TC4X_MACHINE,
-        .class_init = kit_machine_class_init,
     },
 };
 

@@ -47,23 +47,20 @@ Board code reports state changes through trace events, guest mistakes
 with ``qemu_log_mask(LOG_GUEST_ERROR, ...)`` and recognised but
 unmodelled features with ``LOG_UNIMP``.
 
-Board and machine types
------------------------
+Machine types
+-------------
 
-A board is a QOM type derived from ``TYPE_TC4X_BOARD``
-(``include/hw/tricore/tc4x_board.h``), named
-``TC4X_BOARD_TYPE_NAME("NAME")`` so that ``-M tc4x,board=NAME`` selects
-it.  A machine type derived from ``TYPE_TC4X_MACHINE``
-(``include/hw/tricore/tc4x_machine.h``) that sets ``board = "NAME"`` in
-its class makes ``-M NAME`` the same machine; ``hw/tricore/tc4x_kit.c``
-is a complete example.
+Each board is a machine type derived from ``TYPE_TC4X_MACHINE``
+(``include/hw/tricore/tc4x_machine.h``): ``-M NAME`` runs it.  Its
+instance struct embeds ``Tc4xMachineState`` and holds the board's state;
+``hw/tricore/tc4x_kit.c`` is a complete example.
 
-The board class states what the SoC applies itself:
+The machine class states what the SoC applies itself:
 
 ``console``
   The ASCLIN instance on the first serial port.
 
-``inputs``, ``n_inputs``
+``straps``, ``n_straps``
   GPIO pins the board holds at a fixed level (pull-ups, straps).
 
 ``reg_semantics``, ``kernel_resets``
@@ -72,29 +69,32 @@ The board class states what the SoC applies itself:
 
 It has three hooks, which machine init and reset call in this order:
 
-#. The machine creates the board object (``/machine/tc4x-board``) and the
-   SoC (``/machine/soc``) with its properties.
-#. ``wire(board, soc)``, before the SoC realizes: create the board
-   devices that SoC devices link to, and set those links.  Of the SoC's
-   children only ``flash`` and ``geth`` exist at this point; the GETH
-   links (``phy0``, ``phy1``, ``port0-backend``, ``port1-backend``) must
-   be set here.
+#. The machine creates the SoC (``/machine/soc``) with its properties.
+#. ``wire(m)``, before the SoC realizes: create the board devices that
+   SoC devices link to, and set those links.  Of the SoC's children only
+   ``flash`` and ``geth`` exist at this point; the GETH links (``phy0``,
+   ``phy1``, ``port0-backend``, ``port1-backend``) must be set here.
 #. The SoC realizes and creates its other children; the sim bridge is
    created.
-#. ``init(board, soc)``: create the other board devices and connect them
-   to the SoC's buses, lines and links.
+#. ``init(m)``: create the other board devices and connect them to the
+   SoC's buses, lines and links.
 #. The ``sfr-script`` runs and the ``-kernel`` images load.
 #. At every machine reset: the devices reset (the SoC and its children,
    and every object registered with ``qemu_register_resettable()``), then
-   ``reset(board, soc)`` runs, then core 0 starts.
+   ``reset(m)`` runs, then core 0 starts.  ``tc4x_soc_set_boot_pc()``,
+   ``tc4x_soc_hold_boot()``, ``tc4x_soc_start_core()`` and
+   ``tc4x_soc_release_boot()`` (``include/hw/tricore/tc4x.h``) choose
+   where and whether the cores start.
+
+The hooks find the SoC in ``m->soc``.
 
 Devices
 -------
 
-Each part of the board is a QOM device and a child of the board object
-(``object_property_add_child(OBJECT(board), "NAME", OBJECT(dev))``), so
-that it appears in the QOM tree under ``/machine/tc4x-board`` and its
-properties can be read and set by path.  A device:
+Each part of the board is a QOM device and a child of the machine
+(``object_property_add_child(OBJECT(m), "NAME", OBJECT(dev))``), so that
+it appears in the QOM tree as ``/machine/NAME`` and its properties can
+be read and set by path.  A device:
 
 - realizes with ``Error **errp`` and fails realize on an invalid
   configuration instead of substituting a default;
@@ -106,7 +106,7 @@ properties can be read and set by path.  A device:
 - implements ``TYPE_TC4X_SIM_COMMANDS``
   (``include/hw/tricore/tc4x_sim_bridge.h``) for sim-bridge commands of
   its own, parsing numbers with ``tc4x_sim_parse_uint/int/double()``.
-  The board object may implement it too.
+  The machine may implement it too.
 
 SoC devices
 ~~~~~~~~~~~
@@ -243,8 +243,8 @@ Registers
 Threads and locks
 -----------------
 
-- Machine init, the board hooks and sim-bridge commands run in the main
-  loop with the BQL held; device timers, the output lines of the ports
+- Machine init, the machine's hooks and sim-bridge commands run in the
+  main loop with the BQL held; device timers, the output lines of the ports
   and pacer callbacks run with the BQL held.
 - QSPI peripherals run under their module's bus lock, possibly on a vCPU
   thread without the BQL (see above).
@@ -298,10 +298,6 @@ Transitional service                        Device API
 ``tc4x_time_add_retime_notifier()``
 ``tc4x_sim_add_command()``                  ``TYPE_TC4X_SIM_COMMANDS``
 ==========================================  ===================================
-
-The boot services ``tc4x_set_boot_pc()``, ``tc4x_hold_boot()``,
-``tc4x_start_core()`` and ``tc4x_release_boot()`` serve the ``reset``
-hook and have no device counterpart.
 
 Rules of the transitional services:
 

@@ -226,21 +226,21 @@ void tc4x_dmu_set_hook(Tc4xSoc *soc, Tc4xDmuHookFn fn, void *opaque);
 void tc4x_dmu_error(Tc4xSoc *soc, uint32_t err);
 
 /*
- * From a board's reset hook: core 0 starts at @pc instead of the image's
+ * From the machine's reset hook: core 0 starts at @pc instead of the image's
  * entry point, or stays halted (as before a debugger releases it through
  * BOOTCON), for this reset only
  */
-void tc4x_set_boot_pc(Tc4xSoc *soc, uint32_t pc);
-void tc4x_hold_boot(Tc4xSoc *soc);
+void tc4x_soc_set_boot_pc(Tc4xSoc *soc, uint32_t pc);
+void tc4x_soc_hold_boot(Tc4xSoc *soc);
 
 /*
  * Start @core, still halted since the reset, at @pc: CPUcs (core 6), or
- * core 0 held by tc4x_hold_boot
+ * core 0 held by tc4x_soc_hold_boot
  */
-void tc4x_start_core(Tc4xSoc *soc, int core, uint32_t pc);
+void tc4x_soc_start_core(Tc4xSoc *soc, int core, uint32_t pc);
 
-/* Start core 0, held by tc4x_hold_boot, at this reset's start address */
-void tc4x_release_boot(Tc4xSoc *soc);
+/* Start core 0, held by tc4x_soc_hold_boot, at this reset's start address */
+void tc4x_soc_release_boot(Tc4xSoc *soc);
 
 /* Raise the non-maskable interrupt (trap class 7, TIN 0) on @core */
 void tc4x_nmi(Tc4xSoc *soc, int core);

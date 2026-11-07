@@ -56,53 +56,13 @@ static void tc4x_load_image(Tc4xMachineState *m, const char *file)
 static void tc4x_reset(MachineState *ms, ResetType type)
 {
     Tc4xMachineState *m = TC4X_MACHINE(ms);
-    Tc4xBoardClass *bc = TC4X_BOARD_GET_CLASS(m->board);
+    Tc4xMachineClass *tmc = TC4X_MACHINE_GET_CLASS(m);
 
     qemu_devices_reset(type);
-    if (bc->reset) {
-        bc->reset(m->board, m->soc);
+    if (tmc->reset) {
+        tmc->reset(m);
     }
     tc4x_soc_boot(m->soc, m->entry);
-}
-
-static void tc4x_board_list(void)
-{
-    g_autoptr(GSList) list = object_class_get_list_sorted(TYPE_TC4X_BOARD,
-                                                          false);
-
-    printf("Supported boards are:\n");
-    for (GSList *el = list; el; el = el->next) {
-        Tc4xBoardClass *bc = el->data;
-        const char *type = object_class_get_name(OBJECT_CLASS(bc));
-        g_autofree char *name = g_strndup(type, strlen(type) -
-                                          strlen("-" TYPE_TC4X_BOARD));
-
-        printf("%-20s %s\n", name, bc->desc);
-    }
-}
-
-static Tc4xBoard *tc4x_board_create(const char *name)
-{
-    g_autofree char *type = g_strdup_printf("%s-" TYPE_TC4X_BOARD, name);
-    ObjectClass *oc = object_class_by_name(type);
-
-    if (!strcmp(name, "help")) {
-        tc4x_board_list();
-        exit(0);
-    }
-    if (!oc || !object_class_dynamic_cast(oc, TYPE_TC4X_BOARD) ||
-        object_class_is_abstract(oc)) {
-        error_report("tc4x: unknown board '%s' (board=help lists them)",
-                     name);
-        exit(1);
-    }
-    return TC4X_BOARD(object_new(type));
-}
-
-static void tc4x_apply_board(Tc4xSoc *soc, const Tc4xBoardClass *bc)
-{
-    tc4x_soc_add_semantics(soc, bc->reg_semantics, bc->n_reg_semantics,
-                           bc->kernel_resets, bc->n_kernel_resets);
 }
 
 /* shm-dir: the RAM @name of the SoC is the shared file <shm-dir>/@name */
@@ -248,29 +208,23 @@ static void tc4x_init(MachineState *ms)
 {
     Tc4xMachineState *m = TC4X_MACHINE(ms);
     Tc4xMachineClass *tmc = TC4X_MACHINE_GET_CLASS(m);
-    Tc4xBoardClass *bc;
     DeviceState *dev;
     QList *straps;
 
     tc4x_check_deterministic(m, &error_fatal);
-    assert(m->board_name || tmc->board);
-    m->board = tc4x_board_create(m->board_name ? m->board_name : tmc->board);
-    object_property_add_child(OBJECT(ms), "tc4x-board", OBJECT(m->board));
-    object_unref(OBJECT(m->board));
-    bc = TC4X_BOARD_GET_CLASS(m->board);
 
     dev = qdev_new(TYPE_TC4X_SOC);
     m->soc = TC4X_SOC(dev);
     object_property_add_child(OBJECT(ms), "soc", OBJECT(dev));
     qdev_prop_set_string(dev, "cpu-type", ms->cpu_type);
-    qdev_prop_set_uint32(dev, "console", bc->console);
+    qdev_prop_set_uint32(dev, "console", tmc->console);
     qdev_prop_set_chr(dev, "console-chardev", serial_hd(0));
     qdev_prop_set_bit(dev, "imprecise-io", m->imprecise_io);
     qdev_prop_set_bit(dev, "deterministic", m->deterministic);
     qdev_prop_set_uint32(dev, "time-scale", m->time_scale);
     straps = qlist_new();
-    for (unsigned i = 0; i < bc->n_inputs; i++) {
-        const Tc4xBoardInput *in = &bc->inputs[i];
+    for (unsigned i = 0; i < tmc->n_straps; i++) {
+        const Tc4xMachineStrap *in = &tmc->straps[i];
 
         qlist_append_int(straps, TC4X_PORTS_STRAP(in->port, in->pin,
                                                   in->level));
@@ -291,16 +245,17 @@ static void tc4x_init(MachineState *ms)
         }
         tc4x_add_shm_ram(m, "lmu", "lmu-memdev", TC4X_LMU_SIZE);
     }
-    if (bc->wire) {
-        bc->wire(m->board, m->soc);
+    if (tmc->wire) {
+        tmc->wire(m);
     }
     qdev_realize_and_unref(dev, NULL, &error_fatal);
     qemu_register_resettable(OBJECT(dev));
     tc4x_add_sim_bridge(m);
 
-    tc4x_apply_board(m->soc, bc);
-    if (bc->init) {
-        bc->init(m->board, m->soc);
+    tc4x_soc_add_semantics(m->soc, tmc->reg_semantics, tmc->n_reg_semantics,
+                           tmc->kernel_resets, tmc->n_kernel_resets);
+    if (tmc->init) {
+        tmc->init(m);
     }
 
     if (m->sfr_script) {
@@ -347,19 +302,6 @@ static void tc4x_set_sim_chardev(Object *obj, const char *value,
 
     g_free(m->sim_chardev);
     m->sim_chardev = g_strdup(value);
-}
-
-static char *tc4x_get_board(Object *obj, Error **errp)
-{
-    return g_strdup(TC4X_MACHINE(obj)->board_name);
-}
-
-static void tc4x_set_board(Object *obj, const char *value, Error **errp)
-{
-    Tc4xMachineState *m = TC4X_MACHINE(obj);
-
-    g_free(m->board_name);
-    m->board_name = g_strdup(value);
 }
 
 static char *tc4x_get_shm_dir(Object *obj, Error **errp)
@@ -485,22 +427,9 @@ static void tc4x_machine_class_init(ObjectClass *oc, const void *data)
 static void tc4x_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    Tc4xMachineClass *tmc = TC4X_MACHINE_CLASS(oc);
 
-    object_class_property_add_str(oc, "board", tc4x_get_board,
-                                  tc4x_set_board);
-    object_class_property_set_description(oc, "board",
-        "Board around the SoC (default generic, board=help lists them)");
-
-    mc->desc = "Infineon AURIX TC4Dx (6x TriCore 1.8)";
-    tmc->board = "generic";
-}
-
-static void tc4x_generic_board_class_init(ObjectClass *oc, const void *data)
-{
-    Tc4xBoardClass *bc = TC4X_BOARD_CLASS(oc);
-
-    bc->desc = "SoC only: console on ASCLIN0, no board inputs, no PHY";
+    mc->desc = "Infineon AURIX TC4Dx (6x TriCore 1.8): the SoC alone, "
+               "console on ASCLIN0";
 }
 
 static const TypeInfo tc4x_machine_types[] = {
@@ -516,16 +445,6 @@ static const TypeInfo tc4x_machine_types[] = {
         .name = MACHINE_TYPE_NAME("tc4x"),
         .parent = TYPE_TC4X_MACHINE,
         .class_init = tc4x_class_init,
-    }, {
-        .name = TYPE_TC4X_BOARD,
-        .parent = TYPE_OBJECT,
-        .abstract = true,
-        .instance_size = sizeof(Tc4xBoard),
-        .class_size = sizeof(Tc4xBoardClass),
-    }, {
-        .name = TC4X_BOARD_TYPE_NAME("generic"),
-        .parent = TYPE_TC4X_BOARD,
-        .class_init = tc4x_generic_board_class_init,
     },
 };
 

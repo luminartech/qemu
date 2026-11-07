@@ -41,7 +41,6 @@
 #include "trace.h"
 #include "hw/core/irq.h"
 #include "hw/net/tc4x_geth.h"
-#include "hw/tricore/tc4x_board.h"
 #include "hw/tricore/tc4x_dma.h"
 #include "hw/tricore/tc4x_flash.h"
 #include "hw/tricore/tc4x_pacer.h"
@@ -1280,22 +1279,22 @@ void tc4x_flash_set_locate(Tc4xSoc *s, Tc4xFlashLocateFn fn, void *opaque)
     tc4x_flash_set_locate_fn(&s->flash, fn, opaque);
 }
 
-void tc4x_set_boot_pc(Tc4xSoc *s, uint32_t pc)
+void tc4x_soc_set_boot_pc(Tc4xSoc *s, uint32_t pc)
 {
     s->boot_pc_board = pc;
 }
 
-void tc4x_hold_boot(Tc4xSoc *s)
+void tc4x_soc_hold_boot(Tc4xSoc *s)
 {
     s->boot_hold = true;
 }
 
-void tc4x_start_core(Tc4xSoc *s, int core, uint32_t pc)
+void tc4x_soc_start_core(Tc4xSoc *s, int core, uint32_t pc)
 {
     tricore_cpu_release_boot_halt(s->cpu[core], pc);
 }
 
-void tc4x_release_boot(Tc4xSoc *s)
+void tc4x_soc_release_boot(Tc4xSoc *s)
 {
     tricore_cpu_release_boot_halt(s->cpu[0], s->cpu[0]->env.PC);
 }

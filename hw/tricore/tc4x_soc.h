@@ -12,7 +12,6 @@
 
 #include "qemu/units.h"
 #include "hw/tricore/tc4x.h"
-#include "hw/tricore/tc4x_board.h"
 #include "hw/tricore/tc4x_i2c.h"
 #include "hw/tricore/tc4x_ports.h"
 #include "hw/tricore/tc4x_qspi.h"
