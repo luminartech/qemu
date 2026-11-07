@@ -230,14 +230,18 @@ Registers
   with ``read_with_attrs``/``write_with_attrs``: it refuses accesses of
   unknown bus masters with ``tc4x_master_refused()`` and tells the cores
   apart with ``tc4x_master_core()`` (``include/hw/tricore/tc4x_master.h``).
-  A region that serves only some of its registers passes the others,
-  with the access's attributes (the store's hooks see them through
-  ``tc4x_access_core()``), to ``tc4x_sfr_store_access_read/write()`` and
-  registers itself with ``tc4x_sfr_store_add_passthrough()``, whose
-  callback names the served offsets.  The sim bridge refuses ``poke`` and ``force`` of the served
-  registers, and ``watch`` unless the device implements the ``watch``
-  method of ``TYPE_TC4X_SIM_COMMANDS`` and reports writes with
-  ``tc4x_sim_watch_event()``.  ``tc4x_sfr_store_get/set/or()`` read and
+  A region that serves only some of its registers, or follows a
+  register the store keeps, passes the other accesses, once it has
+  checked their bus master, to ``tc4x_sfr_store_access_read/write()``
+  and registers itself with ``tc4x_sfr_store_add_passthrough()``, whose
+  callback names the served offsets.  Such a region over a few registers
+  turns its whole target page into a page of callbacks: make it lockless
+  (``memory_region_enable_lockless_io()``) and take the BQL in its
+  callbacks where they need it, so that the SoC's registers in that page
+  keep their lockless path.  The sim bridge refuses ``poke`` and
+  ``force`` of the served registers, and ``watch`` unless the device
+  implements the ``watch`` method of ``TYPE_TC4X_SIM_COMMANDS`` and
+  reports writes with ``tc4x_sim_watch_event()``.  ``tc4x_sfr_store_get/set/or()`` read and
   change registers that no device serves.
 
 Threads and locks
@@ -251,64 +255,3 @@ Threads and locks
 - Analog sources run, and the ``src`` and ``nmi`` lines may be raised, on
   a vCPU thread without the BQL.
 - The state struct of a board device names the lock each field is under.
-
-Transitional API
-----------------
-
-Besides the SoC type and ``tc4x_soc_geth()``,
-``include/hw/tricore/tc4x.h`` holds transitional services: functions
-with an opaque pointer that act on the devices, for board code that is
-not converted to devices.  New board code uses the device API.  Where a
-service needs an object of the device API, a shim object stands in for
-it and appears in the QOM tree:
-
-==========================================  ===================================
-Transitional service                        Device API
-==========================================  ===================================
-``tc4x_i2c_attach()``, ``Tc4xI2cSlaveOps``  ``TYPE_I2C_SLAVE`` on the bus;
-                                            shim ``tc4x-i2c-legacy``
-``tc4x_qspi_attach()``,                     ``TYPE_TC4X_QSPI_PERIPHERAL``;
-``Tc4xQspiSlaveOps``                        shim ``tc4x-qspi-legacy``
-``tc4x_qspi_set_rx_fed()``                  the DMA moves the receive words
-``tc4x_qspi_lock/unlock()``                 ``tc4x_qspi_bus_lock()``
-``tc4x_geth_attach()``, ``Tc4xGethPhyOps``  ``TYPE_TC4X_GETH_PHY`` link;
-                                            shim ``tc4x-geth-phy-legacy``
-``tc4x_gpio_out()``,                        named gpio lines of ``ports``
-``tc4x_gpio_set_input()``,
-``tc4x_gpio_add_listener()``
-``tc4x_adc_set_input()``,                   ``TYPE_TC4X_ANALOG_SOURCE``;
-``tc4x_adc_volts()``,                       ``volts``, ``period-ns``
-``tc4x_adc_set_volts()``,                   properties; shim
-``tc4x_adc_set_period()``,                  ``tc4x-analog-legacy``
-``tc4x_adc_sr_enabled()``
-``tc4x_flash_set_locate()``,                ``TYPE_TC4X_FLASH_POLICY`` link;
-``tc4x_dmu_set_hook()``,                    shim ``tc4x-flash-legacy-policy``
-``tc4x_dmu_error()``
-``tc4x_flash_read/write/fill()``,           ``tc4x_flash_storage_*()``,
-``tc4x_pflash_set_maps()``,                 ``tc4x_flash_set_maps()``,
-``tc4x_flash_kept()``                       ``tc4x_flash_is_kept()``
-``tc4x_sfr_add_write_hook()``,              a device region over the store
-``tc4x_sfr_add_read_hook()``
-``tc4x_reg_get/set/or()``                   ``tc4x_sfr_store_get/set/or()``
-``tc4x_access_core()``                      ``tc4x_master_core()`` of the
-                                            access's attributes
-``tc4x_irq_raise()``, ``tc4x_nmi()``        gpio-in ``src``, ``nmi`` of ``ir``
-``tc4x_guest_ns()``,                        ``tc4x_timebase_ns()``,
-``tc4x_host_ns_for_guest()``,               ``Tc4xGuestTimer``
-``tc4x_time_add_retime_notifier()``
-``tc4x_sim_add_command()``                  ``TYPE_TC4X_SIM_COMMANDS``
-==========================================  ===================================
-
-Rules of the transitional services:
-
-- SFR hooks are added at machine init, at registers the SFR store
-  serves; a hook on a register a device serves aborts QEMU.  A write
-  hook sees the write before the store applies it and consumes it by
-  returning true; a read hook replaces the value read by returning true.
-  Hooks run under the BQL, so the hooked accesses take it.
-- Commands of ``tc4x_sim_add_command()`` match by prefix and are offered
-  after the objects that serve the word; with ``qspi_lock`` they run
-  under the bus locks of all QSPI modules.
-- ``Tc4xQspiSlaveOps`` follow the bus lock contract of
-  ``TYPE_TC4X_QSPI_PERIPHERAL``; ``tc4x_qspi_lock()`` takes the bus locks
-  of all modules after the BQL.

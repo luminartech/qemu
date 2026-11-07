@@ -92,20 +92,6 @@ struct Tc4xTmadc {
     Tc4xTmadcTrigger trig[TC4X_TMADC_COUNT][TC4X_TMADC_SR_COUNT];
 };
 
-/*
- * The analog source of the transitional Tc4xAdcInputFn (tc4x.h): output
- * k * TC4X_TMADC_CHANNELS + ch is channel ch of kernel k
- */
-#define TYPE_TC4X_ANALOG_LEGACY "tc4x-analog-legacy"
-OBJECT_DECLARE_SIMPLE_TYPE(Tc4xAnalogLegacy, TC4X_ANALOG_LEGACY)
-
-struct Tc4xAnalogLegacy {
-    Object parent_obj;
-
-    Tc4xAdcInputFn fn;
-    void *opaque;
-};
-
 uint32_t tc4x_tmadc_base(void)
 {
     return A_ADC_TMADC0_MODCFG;
@@ -297,7 +283,7 @@ static MemTxResult tc4x_tmadc_read(void *opaque, hwaddr off, uint64_t *data,
         val = tmadc_modstat(adc, k);
     } else {
         *data = tc4x_sfr_store_access_read(adc->sfr, tc4x_tmadc_base() + off,
-                                           size, attrs);
+                                           size);
         return MEMTX_OK;
     }
     *data = extract32(val, (off & 3) * 8, size * 8);
@@ -315,8 +301,7 @@ static MemTxResult tc4x_tmadc_write(void *opaque, hwaddr off, uint64_t val,
                             true)) {
         return MEMTX_ERROR;
     }
-    tc4x_sfr_store_access_write(adc->sfr, tc4x_tmadc_base() + off, val, size,
-                                attrs);
+    tc4x_sfr_store_access_write(adc->sfr, tc4x_tmadc_base() + off, val, size);
     if ((off % TMADC_STRIDE & ~3u) == TMADC_MODCFG &&
         FIELD_EX32(kreg_get(adc, k, TMADC_MODCFG), ADC_TMADC_MODCFG, RUN)) {
         BQL_LOCK_GUARD();
@@ -513,63 +498,6 @@ static void tc4x_tmadc_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, tc4x_tmadc_properties);
 }
 
-static double tc4x_analog_legacy_volts(Tc4xAnalogSource *src, unsigned line)
-{
-    Tc4xAnalogLegacy *l = TC4X_ANALOG_LEGACY(src);
-
-    return l->fn(l->opaque, line / TC4X_TMADC_CHANNELS,
-                 line % TC4X_TMADC_CHANNELS);
-}
-
-static void tc4x_analog_legacy_class_init(ObjectClass *oc, const void *data)
-{
-    Tc4xAnalogSourceClass *ac = TC4X_ANALOG_SOURCE_CLASS(oc);
-
-    ac->volts = tc4x_analog_legacy_volts;
-}
-
-double tc4x_adc_volts(Tc4xSoc *soc, unsigned kernel, unsigned ch)
-{
-    return tc4x_tmadc_volts(tc4x_soc_tmadc(soc), kernel, ch);
-}
-
-void tc4x_adc_set_volts(Tc4xSoc *soc, unsigned kernel, unsigned ch,
-                        double volts)
-{
-    tc4x_tmadc_set_volts(tc4x_soc_tmadc(soc), kernel, ch, volts);
-}
-
-void tc4x_adc_set_input(Tc4xSoc *soc, unsigned kernel, unsigned ch,
-                        Tc4xAdcInputFn fn, void *opaque)
-{
-    Tc4xTmadc *adc = tc4x_soc_tmadc(soc);
-    Tc4xAnalogLegacy *l = NULL;
-
-    if (fn) {
-        l = TC4X_ANALOG_LEGACY(object_new(TYPE_TC4X_ANALOG_LEGACY));
-        l->fn = fn;
-        l->opaque = opaque;
-        object_property_add_child(OBJECT(adc), "legacy[*]", OBJECT(l));
-        object_unref(OBJECT(l));
-    }
-    tc4x_tmadc_connect(adc, kernel, ch, l ? TC4X_ANALOG_SOURCE(l) : NULL,
-                       kernel * TC4X_TMADC_CHANNELS + ch, &error_fatal);
-}
-
-bool tc4x_adc_sr_enabled(Tc4xSoc *soc, unsigned kernel, unsigned sr)
-{
-    return tc4x_tmadc_sr_enabled(tc4x_soc_tmadc(soc), kernel, sr);
-}
-
-void tc4x_adc_set_period(Tc4xSoc *soc, unsigned kernel, unsigned sr,
-                         int64_t period_ns)
-{
-    g_autofree char *name = g_strdup_printf("period-ns[%u][%u]", kernel, sr);
-
-    object_property_set_uint(OBJECT(tc4x_soc_tmadc(soc)), name, period_ns,
-                             &error_fatal);
-}
-
 static const TypeInfo tc4x_tmadc_types[] = {
     {
         .name = TYPE_TC4X_ANALOG_SOURCE,
@@ -583,15 +511,6 @@ static const TypeInfo tc4x_tmadc_types[] = {
         .class_init = tc4x_tmadc_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { TYPE_TC4X_SIM_COMMANDS },
-            { }
-        },
-    }, {
-        .name = TYPE_TC4X_ANALOG_LEGACY,
-        .parent = TYPE_OBJECT,
-        .instance_size = sizeof(Tc4xAnalogLegacy),
-        .class_init = tc4x_analog_legacy_class_init,
-        .interfaces = (const InterfaceInfo[]) {
-            { TYPE_TC4X_ANALOG_SOURCE },
             { }
         },
     },

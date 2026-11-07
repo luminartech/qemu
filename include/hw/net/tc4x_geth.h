@@ -78,20 +78,6 @@ struct Tc4xGethPortBackendClass {
     void (*rx_ready)(Tc4xGethPortBackend *be);
 };
 
-/*
- * Legacy PHY attach: operations with an opaque pointer.  Clause 22 frames
- * reach read22 and write22, Clause 45 frames read45 and write45 with their
- * MMD; reset (may be NULL) runs with the controller's reset.  Called with
- * the BQL held.
- */
-typedef struct Tc4xGethPhyOps {
-    uint16_t (*read22)(void *opaque, unsigned reg);
-    void (*write22)(void *opaque, unsigned reg, uint16_t val);
-    uint16_t (*read45)(void *opaque, unsigned mmd, unsigned reg);
-    void (*write45)(void *opaque, unsigned mmd, unsigned reg, uint16_t val);
-    void (*reset)(void *opaque);
-} Tc4xGethPhyOps;
-
 /* -nic model name that selects GETH port 1 (port 0 matches "tc4x-geth") */
 #define TC4X_GETH_PORT1_MODEL "tc4x-geth-port1"
 
@@ -128,12 +114,5 @@ void tc4x_geth_configure_nics(DeviceState *dev);
  */
 bool tc4x_geth_port_receive(DeviceState *dev, unsigned port,
                             const uint8_t *buf, size_t len);
-
-/*
- * Attach @ops as the PHY at MDIO address @addr of @port after the
- * controller realized, in place of its PHY link (TYPE_TC4X_GETH_PHY)
- */
-void tc4x_geth_attach_phy(DeviceState *dev, unsigned port, uint8_t addr,
-                          const Tc4xGethPhyOps *ops, void *opaque);
 
 #endif

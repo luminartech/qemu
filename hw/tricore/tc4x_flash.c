@@ -442,9 +442,7 @@ bool tc4x_flash_dmu_write(Tc4xFlashState *s, uint32_t addr, uint32_t val)
         Tc4xDmuIf *d = &s->dmu[i];
 
         if (addr >= cmd_base[i] && addr < cmd_base[i] + DMU_CMD_SIZE) {
-            s->dmu_cur = d;
             dmu_cmd_write(s, d, addr - cmd_base[i], val);
-            s->dmu_cur = NULL;
             return true;
         }
         if (addr == clrerr[i]) {
@@ -737,98 +735,11 @@ static void tc4x_flash_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, tc4x_flash_properties);
 }
 
-/*
- * The board API of tc4x.h: a locate function and a DMU hook set one at a
- * time, served as one policy object
- */
-#define TYPE_TC4X_FLASH_LEGACY_POLICY "tc4x-flash-legacy-policy"
-OBJECT_DECLARE_SIMPLE_TYPE(Tc4xFlashLegacyPolicy, TC4X_FLASH_LEGACY_POLICY)
-
-struct Tc4xFlashLegacyPolicy {
-    Object parent_obj;
-
-    Tc4xFlashLocateFn locate;
-    void *locate_opaque;
-    Tc4xDmuHookFn hook;
-    void *hook_opaque;
-};
-
-static bool legacy_policy_locate(Tc4xFlashPolicy *p, uint32_t addr,
-                                 uint64_t len, Tc4xFlash *flash, uint64_t *off)
-{
-    Tc4xFlashLegacyPolicy *l = TC4X_FLASH_LEGACY_POLICY(p);
-
-    return l->locate ? l->locate(l->locate_opaque, addr, len, flash, off) :
-           flash_locate_linear(addr, len, flash, off);
-}
-
-static bool legacy_policy_command(Tc4xFlashPolicy *p,
-                                  const Tc4xDmuCommand *cmd)
-{
-    Tc4xFlashLegacyPolicy *l = TC4X_FLASH_LEGACY_POLICY(p);
-
-    return l->hook && l->hook(l->hook_opaque, cmd);
-}
-
-static void tc4x_flash_legacy_policy_class_init(ObjectClass *oc,
-                                                const void *data)
-{
-    Tc4xFlashPolicyClass *pc = TC4X_FLASH_POLICY_CLASS(oc);
-
-    pc->locate = legacy_policy_locate;
-    pc->command = legacy_policy_command;
-}
-
-static Tc4xFlashLegacyPolicy *flash_legacy_policy(Tc4xFlashState *s)
-{
-    Object *obj = object_resolve_path_component(OBJECT(s), "legacy-policy");
-
-    if (!obj) {
-        obj = object_new(TYPE_TC4X_FLASH_LEGACY_POLICY);
-        object_property_add_child(OBJECT(s), "legacy-policy", obj);
-        object_unref(obj);
-        object_property_set_link(OBJECT(s), "policy", obj, &error_abort);
-    }
-    return TC4X_FLASH_LEGACY_POLICY(obj);
-}
-
-void tc4x_flash_set_locate_fn(Tc4xFlashState *s, Tc4xFlashLocateFn fn,
-                              void *opaque)
-{
-    Tc4xFlashLegacyPolicy *l = flash_legacy_policy(s);
-
-    l->locate = fn;
-    l->locate_opaque = opaque;
-}
-
-void tc4x_flash_set_hook_fn(Tc4xFlashState *s, Tc4xDmuHookFn fn,
-                            void *opaque)
-{
-    Tc4xFlashLegacyPolicy *l = flash_legacy_policy(s);
-
-    l->hook = fn;
-    l->hook_opaque = opaque;
-}
-
-void tc4x_flash_dmu_error_running(Tc4xFlashState *s, uint32_t err)
-{
-    tc4x_flash_dmu_error(s, s->dmu_cur && s->dmu_cur->csrm, err);
-}
-
 static const TypeInfo tc4x_flash_types[] = {
     {
         .name = TYPE_TC4X_FLASH_POLICY,
         .parent = TYPE_INTERFACE,
         .class_size = sizeof(Tc4xFlashPolicyClass),
-    }, {
-        .name = TYPE_TC4X_FLASH_LEGACY_POLICY,
-        .parent = TYPE_OBJECT,
-        .instance_size = sizeof(Tc4xFlashLegacyPolicy),
-        .class_init = tc4x_flash_legacy_policy_class_init,
-        .interfaces = (const InterfaceInfo[]) {
-            { TYPE_TC4X_FLASH_POLICY },
-            { }
-        },
     }, {
         .name = TYPE_TC4X_FLASH,
         .parent = TYPE_SYS_BUS_DEVICE,

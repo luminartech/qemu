@@ -164,7 +164,6 @@ struct Tc4xFlashState {
     Tc4xSfrStore *sfr;
     Object *policy;
     Tc4xDmuIf dmu[2];           /* host, CSRM */
-    Tc4xDmuIf *dmu_cur;         /* the interface running a command */
 
     BlockBackend *blk[TC4X_FLASH_COUNT];
     MemoryRegion mem[TC4X_FLASH_COUNT];     /* the storage */

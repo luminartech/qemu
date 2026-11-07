@@ -453,14 +453,14 @@ static MemTxResult stm_page_read(void *opaque, hwaddr off, uint64_t *data,
     } else if (size == 8) {
         *data = tc4x_sfr_store_access_read(pg->tb->sfr,
                                            pg->base + stm_page_offset(off),
-                                           4, attrs) |
+                                           4) |
                 (uint64_t)tc4x_sfr_store_access_read(pg->tb->sfr,
                                     pg->base + stm_page_offset(off + 4),
-                                    4, attrs) << 32;
+                                    4) << 32;
     } else {
         *data = tc4x_sfr_store_access_read(pg->tb->sfr,
                                            pg->base + stm_page_offset(off),
-                                           size, attrs);
+                                           size);
     }
     return MEMTX_OK;
 }
@@ -476,14 +476,14 @@ static MemTxResult stm_page_write(void *opaque, hwaddr off, uint64_t val,
     if (size == 8) {
         tc4x_sfr_store_access_write(pg->tb->sfr,
                                     pg->base + stm_page_offset(off),
-                                    (uint32_t)val, 4, attrs);
+                                    (uint32_t)val, 4);
         tc4x_sfr_store_access_write(pg->tb->sfr,
                                     pg->base + stm_page_offset(off + 4),
-                                    val >> 32, 4, attrs);
+                                    val >> 32, 4);
     } else {
         tc4x_sfr_store_access_write(pg->tb->sfr,
                                     pg->base + stm_page_offset(off),
-                                    val, size, attrs);
+                                    val, size);
     }
     return MEMTX_OK;
 }
@@ -519,8 +519,7 @@ static MemTxResult tbu_page_read(void *opaque, hwaddr off, uint64_t *data,
 
         *data = extract32(base, (off - ch0) * 8, size * 8);
     } else {
-        *data = tc4x_sfr_store_access_read(pg->tb->sfr, pg->base + off, size,
-                                           attrs);
+        *data = tc4x_sfr_store_access_read(pg->tb->sfr, pg->base + off, size);
     }
     return MEMTX_OK;
 }
@@ -533,8 +532,7 @@ static MemTxResult tbu_page_write(void *opaque, hwaddr off, uint64_t val,
     if (tc4x_master_refused(attrs, "tc4x-timebase", pg->base + off, true)) {
         return MEMTX_ERROR;
     }
-    tc4x_sfr_store_access_write(pg->tb->sfr, pg->base + off, val, size,
-                                attrs);
+    tc4x_sfr_store_access_write(pg->tb->sfr, pg->base + off, val, size);
     return MEMTX_OK;
 }
 

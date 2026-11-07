@@ -25,14 +25,6 @@
 #include "hw/tricore/tc4x_sim_bridge.h"
 #include "tc4x_soc.h"
 
-/* A command of tc4x_sim_add_command(): any word starting with prefix */
-typedef struct Tc4xSimLegacyCommand {
-    const char *prefix;
-    Tc4xSimCommandFn fn;
-    void *opaque;
-    Tc4xSoc *qspi_lock;     /* runs under the QSPI bus locks of this SoC */
-} Tc4xSimLegacyCommand;
-
 /* A core held by a synchronous watch event until "ack id" */
 typedef struct Tc4xSimWaiter {
     uint64_t id;
@@ -54,7 +46,6 @@ struct Tc4xSimBridge {
     /* command word -> GPtrArray of the objects that serve it */
     GHashTable *servers;
     bool servers_found;
-    GArray *legacy;         /* Tc4xSimLegacyCommand */
     uint64_t last_sync;     /* ID of the last synchronous event */
     QLIST_HEAD(, Tc4xSimWaiter) waiters;
 };
@@ -423,35 +414,9 @@ static bool sim_run_servers(Tc4xSimBridge *b, int argc, char **argv,
     return false;
 }
 
-static bool sim_run_legacy(Tc4xSimBridge *b, int argc, char **argv,
-                           GString *out)
-{
-    for (guint i = 0; i < b->legacy->len; i++) {
-        Tc4xSimLegacyCommand *c = &g_array_index(b->legacy,
-                                                 Tc4xSimLegacyCommand, i);
-        bool done;
-
-        if (!g_str_has_prefix(argv[0], c->prefix)) {
-            continue;
-        }
-        if (c->qspi_lock) {
-            tc4x_qspi_lock(c->qspi_lock);
-        }
-        done = c->fn(c->opaque, argc, argv, out);
-        if (c->qspi_lock) {
-            tc4x_qspi_unlock(c->qspi_lock);
-        }
-        if (done) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /*
- * Built-in commands, then the objects that serve the word, then the
- * commands of tc4x_sim_add_command().  An unknown word looks for objects
- * added since the last search.
+ * Built-in commands, then the objects that serve the word.  An unknown
+ * word looks for objects added since the last search.
  */
 static void sim_dispatch(Tc4xSimBridge *b, int argc, char **argv,
                          GString *out)
@@ -465,8 +430,7 @@ static void sim_dispatch(Tc4xSimBridge *b, int argc, char **argv,
     if (!b->servers_found) {
         sim_find_servers(b);
     }
-    if (sim_run_servers(b, argc, argv, out) ||
-        sim_run_legacy(b, argc, argv, out)) {
+    if (sim_run_servers(b, argc, argv, out)) {
         return;
     }
     sim_find_servers(b);
@@ -534,18 +498,6 @@ bool tc4x_sim_bridge_run_script(Tc4xSimBridge *b, const char *path,
     return true;
 }
 
-void tc4x_sim_add_command(Tc4xSoc *soc, const char *prefix,
-                          Tc4xSimCommandFn fn, void *opaque, bool qspi_lock)
-{
-    Tc4xSimLegacyCommand c = {
-        .prefix = prefix, .fn = fn, .opaque = opaque,
-        .qspi_lock = qspi_lock ? soc : NULL,
-    };
-
-    assert(sim_bridge);
-    g_array_append_val(sim_bridge->legacy, c);
-}
-
 static int sim_can_receive(void *opaque)
 {
     return 256;
@@ -607,7 +559,6 @@ static void tc4x_sim_bridge_realize(DeviceState *dev, Error **errp)
     b->line = g_string_new(NULL);
     b->servers = g_hash_table_new_full(g_str_hash, g_str_equal, NULL,
                                        (GDestroyNotify)g_ptr_array_unref);
-    b->legacy = g_array_new(false, false, sizeof(Tc4xSimLegacyCommand));
     b->attrs = tc4x_master_attrs(TC4X_MASTER_DEBUG, false);
     QLIST_INIT(&b->waiters);
     qemu_chr_fe_set_handlers(&b->chr, sim_can_receive, sim_receive,

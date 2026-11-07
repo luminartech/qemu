@@ -54,23 +54,11 @@ typedef struct Tc4xSfrPage {
     /* found plain: such a write changes the bits of plain_persist */
     unsigned long plain_write[BITS_TO_LONGS(SFR_PAGE_WORDS)];
     uint32_t plain_persist[SFR_PAGE_WORDS];
-    /* accesses take the BQL (hooked or watched) */
+    /* accesses take the BQL (watched) */
     unsigned long bql_only[BITS_TO_LONGS(SFR_PAGE_WORDS)];
-    /* reads call a hook, under the BQL */
-    unsigned long read_hooked[BITS_TO_LONGS(SFR_PAGE_WORDS)];
     Tc4xSfrForces *forces;
     uint32_t *cold;                     /* the cold image of val, or NULL */
 } Tc4xSfrPage;
-
-typedef struct Tc4xSfrWriteHook {
-    Tc4xSfrWriteFn fn;
-    void *opaque;
-} Tc4xSfrWriteHook;
-
-typedef struct Tc4xSfrReadHook {
-    Tc4xSfrReadFn fn;
-    void *opaque;
-} Tc4xSfrReadHook;
 
 typedef struct Tc4xSfrPassthrough {
     MemoryRegion *mr;
@@ -81,7 +69,7 @@ typedef struct Tc4xSfrPassthrough {
 /*
  * Locking: sfr_l1 and the pages are published atomically and read on any
  * thread; values and flags in a page are atomic.  The tables (semantics,
- * kernel resets, hooks) are filled during machine init and read on any
+ * kernel resets) are filled during machine init and read on any
  * thread afterwards.  watches, models and the cold image: BQL.
  */
 struct Tc4xSfrStore {
@@ -93,15 +81,11 @@ struct Tc4xSfrStore {
     Tc4xSfrPage **sfr_l1[SFR_L1_SIZE];
     GHashTable *semantics;      /* addr -> const Tc4xRegSemantics */
     GHashTable *kresets;        /* RST_CTRLB addr -> const Tc4xKernelReset */
-    GHashTable *write_hooks;    /* addr -> Tc4xSfrWriteHook */
-    GHashTable *read_hooks;     /* addr -> Tc4xSfrReadHook */
     GHashTable *watches;        /* addr -> Tc4xSimWatch */
     GArray *passthrough;        /* Tc4xSfrPassthrough */
 
     const Tc4xSfrModelOps *models;
     void *models_opaque;
-    /* the attributes of the access whose hooks and models run (BQL) */
-    MemTxAttrs hook_attrs;
 
     Notifier machine_done;
 };
@@ -308,12 +292,6 @@ void tc4x_sfr_store_allow_lockless_write(Tc4xSfrStore *st, uint32_t addr)
     set_bit_atomic(sfr_word(addr), sfr_page(st, addr, true)->lockless_write);
 }
 
-MemTxAttrs tc4x_sfr_store_hook_attrs(Tc4xSfrStore *st)
-{
-    /* hooks run under the BQL: a thread without it runs none */
-    return bql_locked() ? st->hook_attrs : MEMTXATTRS_UNSPECIFIED;
-}
-
 bool tc4x_sfr_store_bql_only(Tc4xSfrStore *st, uint32_t addr)
 {
     Tc4xSfrPage *pg = sfr_page(st, addr, false);
@@ -381,8 +359,7 @@ static bool tc4x_sfr_store_sim_watch(Tc4xSimCommands *obj, uint32_t addr,
         Tc4xSfrPage *pg = sfr_page(st, addr, false);
 
         g_hash_table_remove(st->watches, GUINT_TO_POINTER(addr));
-        if (pg && !g_hash_table_contains(st->write_hooks,
-                                         GUINT_TO_POINTER(addr))) {
+        if (pg) {
             clear_bit_atomic(sfr_word(addr), pg->bql_only);
         }
     }
@@ -415,45 +392,6 @@ void tc4x_sfr_store_hot(Tc4xSfrStore *st, uint32_t min, GString *out)
     sfr_foreach_page(st, sfr_page_hot, &q);
 }
 
-static void sfr_check_store_backed(Tc4xSfrStore *st, uint32_t addr)
-{
-    Object *owner;
-
-    /* vCPU threads look hooks up without a lock */
-    assert(!phase_check(PHASE_MACHINE_READY));
-    owner = tc4x_sfr_store_owner(st, addr);
-    if (owner) {
-        g_autofree char *path = object_get_canonical_path(owner);
-
-        error_setg(&error_fatal, "tc4x-sfr-store: hook at 0x%08x, owned by %s",
-                   addr, path);
-    }
-}
-
-void tc4x_sfr_store_add_write_hook(Tc4xSfrStore *st, uint32_t addr,
-                                   Tc4xSfrWriteFn fn, void *opaque)
-{
-    Tc4xSfrWriteHook *h = g_new(Tc4xSfrWriteHook, 1);
-
-    sfr_check_store_backed(st, addr);
-    h->fn = fn;
-    h->opaque = opaque;
-    g_hash_table_insert(st->write_hooks, GUINT_TO_POINTER(addr), h);
-    sfr_set_bql_only(st, addr);
-}
-
-void tc4x_sfr_store_add_read_hook(Tc4xSfrStore *st, uint32_t addr,
-                                  Tc4xSfrReadFn fn, void *opaque)
-{
-    Tc4xSfrReadHook *h = g_new(Tc4xSfrReadHook, 1);
-
-    sfr_check_store_backed(st, addr);
-    h->fn = fn;
-    h->opaque = opaque;
-    g_hash_table_insert(st->read_hooks, GUINT_TO_POINTER(addr), h);
-    set_bit_atomic(sfr_word(addr), sfr_page(st, addr, true)->read_hooked);
-}
-
 void tc4x_sfr_store_set_models(Tc4xSfrStore *st, const Tc4xSfrModelOps *ops,
                                void *opaque)
 {
@@ -465,13 +403,10 @@ void tc4x_sfr_store_set_models(Tc4xSfrStore *st, const Tc4xSfrModelOps *ops,
 static uint32_t sfr_read_locked(Tc4xSfrStore *st, uint32_t addr)
 {
     uint32_t v = tc4x_sfr_store_get(st, addr);
-    Tc4xSfrReadHook *h = g_hash_table_lookup(st->read_hooks,
-                                             GUINT_TO_POINTER(addr));
     Tc4xSfrPage *pg;
     unsigned long bit;
 
-    if ((h && h->fn(h->opaque, addr, &v)) ||
-        st->models->read(st->models_opaque, addr, &v)) {
+    if (st->models->read(st->models_opaque, addr, &v)) {
         return v;
     }
     pg = sfr_page(st, addr, true);
@@ -483,7 +418,7 @@ static uint32_t sfr_read_locked(Tc4xSfrStore *st, uint32_t addr)
 }
 
 uint64_t tc4x_sfr_store_access_read(Tc4xSfrStore *st, uint32_t addr,
-                                    unsigned size, MemTxAttrs attrs)
+                                    unsigned size)
 {
     uint32_t word = addr & ~3u;
     Tc4xSfrPage *pg = sfr_page(st, word, false);
@@ -491,25 +426,19 @@ uint64_t tc4x_sfr_store_access_read(Tc4xSfrStore *st, uint32_t addr,
     uint32_t v = pg ? qatomic_read(&pg->val[w]) : 0;
     bool served = false;
 
-    if (!pg || !test_bit(w, pg->read_hooked)) {
-        switch (st->models->read_lockless(st->models_opaque, addr, size, &v)) {
-        case TC4X_SFR_PATH_STORE:
-            served = pg && test_bit(w, pg->known);
-            break;
-        case TC4X_SFR_PATH_SERVED:
-            served = true;
-            break;
-        case TC4X_SFR_PATH_LOCKED:
-            break;
-        }
+    switch (st->models->read_lockless(st->models_opaque, addr, size, &v)) {
+    case TC4X_SFR_PATH_STORE:
+        served = pg && test_bit(w, pg->known);
+        break;
+    case TC4X_SFR_PATH_SERVED:
+        served = true;
+        break;
+    case TC4X_SFR_PATH_LOCKED:
+        break;
     }
     if (!served) {
         BQL_LOCK_GUARD();
-        MemTxAttrs outer = st->hook_attrs;
-
-        st->hook_attrs = attrs;
         v = sfr_read_locked(st, word);
-        st->hook_attrs = outer;
         pg = sfr_page(st, word, false);
     }
     if (pg) {
@@ -539,24 +468,19 @@ static bool sfr_write_plain(Tc4xSfrPage *pg, unsigned w, uint32_t val)
 
 static void sfr_write_locked(Tc4xSfrStore *st, uint32_t addr, uint32_t val)
 {
-    Tc4xSfrWriteHook *h = g_hash_table_lookup(st->write_hooks,
-                                              GUINT_TO_POINTER(addr));
-
-    if ((h && h->fn(h->opaque, addr, val)) ||
-        st->models->write(st->models_opaque, addr, &val)) {
+    if (st->models->write(st->models_opaque, addr, &val)) {
         return;
     }
     tc4x_sfr_store_write(st, addr, val);
 }
 
 void tc4x_sfr_store_access_write(Tc4xSfrStore *st, uint32_t addr, uint64_t val,
-                                 unsigned size, MemTxAttrs attrs)
+                                 unsigned size)
 {
     uint32_t word_addr = addr & ~3u;
     uint32_t shift = (addr & 3) * 8;
     uint32_t word = val;
     Tc4xSimWatch watch;
-    MemTxAttrs outer;
 
     if (size == 4 && !(addr & 3)) {
         Tc4xSfrPage *pg = sfr_page(st, addr, false);
@@ -586,10 +510,7 @@ void tc4x_sfr_store_access_write(Tc4xSfrStore *st, uint32_t addr, uint64_t val,
     }
     watch = GPOINTER_TO_UINT(g_hash_table_lookup(st->watches,
                                                  GUINT_TO_POINTER(word_addr)));
-    outer = st->hook_attrs;
-    st->hook_attrs = attrs;
     sfr_write_locked(st, word_addr, word);
-    st->hook_attrs = outer;
     if (watch != TC4X_SIM_WATCH_OFF) {
         tc4x_sim_watch_event(word_addr, word, size, watch);
     }
@@ -601,7 +522,7 @@ static MemTxResult sfr_read(Tc4xSfrStore *st, uint32_t addr, uint64_t *data,
     if (tc4x_master_refused(attrs, "tc4x-sfr", addr, false)) {
         return MEMTX_ERROR;
     }
-    *data = tc4x_sfr_store_access_read(st, addr, size, attrs);
+    *data = tc4x_sfr_store_access_read(st, addr, size);
     return MEMTX_OK;
 }
 
@@ -611,7 +532,7 @@ static MemTxResult sfr_write(Tc4xSfrStore *st, uint32_t addr, uint64_t val,
     if (tc4x_master_refused(attrs, "tc4x-sfr", addr, true)) {
         return MEMTX_ERROR;
     }
-    tc4x_sfr_store_access_write(st, addr, val, size, attrs);
+    tc4x_sfr_store_access_write(st, addr, val, size);
     return MEMTX_OK;
 }
 
@@ -723,14 +644,9 @@ static void tc4x_sfr_store_init(Object *obj)
                               TC4X_SFR_SEGMENT_SIZE);
         sysbus_init_mmio(SYS_BUS_DEVICE(obj), &st->seg[i]);
     }
-    st->hook_attrs = MEMTXATTRS_UNSPECIFIED;
     st->semantics = g_hash_table_new(g_direct_hash, g_direct_equal);
     st->passthrough = g_array_new(false, false, sizeof(Tc4xSfrPassthrough));
     st->kresets = g_hash_table_new(g_direct_hash, g_direct_equal);
-    st->write_hooks = g_hash_table_new_full(g_direct_hash, g_direct_equal,
-                                            NULL, g_free);
-    st->read_hooks = g_hash_table_new_full(g_direct_hash, g_direct_equal,
-                                           NULL, g_free);
     st->watches = g_hash_table_new(g_direct_hash, g_direct_equal);
     st->models = &tc4x_sfr_plain_models;
 }

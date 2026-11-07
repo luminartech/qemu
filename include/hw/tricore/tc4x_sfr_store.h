@@ -103,7 +103,6 @@ typedef bool (*Tc4xSfrServesFn)(void *opaque, hwaddr off);
 void tc4x_sfr_store_add_passthrough(Tc4xSfrStore *st, MemoryRegion *mr,
                                     Tc4xSfrServesFn serves, void *opaque);
 
-
 /*
  * Append "hot ADDR READS VALUE" lines for the registers read at least @min
  * times since the last call, and reset the counts
@@ -112,7 +111,7 @@ void tc4x_sfr_store_hot(Tc4xSfrStore *st, uint32_t min, GString *out);
 
 /*
  * Full-word writes of @addr may skip the BQL once a write under the BQL
- * found it plain storage (no watch, no hook, no bits that clear or set)
+ * found it plain storage (no watch, no bits that clear or set)
  */
 void tc4x_sfr_store_allow_lockless_write(Tc4xSfrStore *st, uint32_t addr);
 
@@ -120,39 +119,19 @@ void tc4x_sfr_store_allow_lockless_write(Tc4xSfrStore *st, uint32_t addr);
 bool tc4x_sfr_store_bql_only(Tc4xSfrStore *st, uint32_t addr);
 
 /*
- * The store's MMIO access path for regions that forward to it (any
- * thread; takes the BQL where the access needs it), with the attributes
- * of the access for the hooks and models it calls
+ * The store's MMIO access path for regions that forward to it, which
+ * check the access's bus master themselves (any thread; takes the BQL
+ * where the access needs it)
  */
 uint64_t tc4x_sfr_store_access_read(Tc4xSfrStore *st, uint32_t addr,
-                                    unsigned size, MemTxAttrs attrs);
+                                    unsigned size);
 void tc4x_sfr_store_access_write(Tc4xSfrStore *st, uint32_t addr, uint64_t val,
-                                 unsigned size, MemTxAttrs attrs);
-
-/*
- * From a hook or a model callback: the attributes of the guest access that
- * runs it; MEMTXATTRS_UNSPECIFIED outside one (any thread)
- */
-MemTxAttrs tc4x_sfr_store_hook_attrs(Tc4xSfrStore *st);
-
-/*
- * Hooks of board code that has no device of its own yet: guest writes of
- * @addr call @fn first, and the write is consumed when it returns true;
- * guest reads call @fn, and *@val is the value read when it returns true.
- * Both run under the BQL.  Added during machine init only, at addresses
- * the store serves.
- */
-typedef bool (*Tc4xSfrWriteFn)(void *opaque, uint32_t addr, uint32_t val);
-typedef bool (*Tc4xSfrReadFn)(void *opaque, uint32_t addr, uint32_t *val);
-void tc4x_sfr_store_add_write_hook(Tc4xSfrStore *st, uint32_t addr,
-                                   Tc4xSfrWriteFn fn, void *opaque);
-void tc4x_sfr_store_add_read_hook(Tc4xSfrStore *st, uint32_t addr,
-                                  Tc4xSfrReadFn fn, void *opaque);
+                                 unsigned size);
 
 /*
  * The SoC's peripheral models that the store's regions still serve.
  * read_lockless and write_lockless run on vCPU threads without the BQL;
- * the others run under the BQL, after the hooks.
+ * the others run under the BQL.
  */
 typedef enum Tc4xSfrPath {
     TC4X_SFR_PATH_STORE,    /* a plain register: the store serves it */

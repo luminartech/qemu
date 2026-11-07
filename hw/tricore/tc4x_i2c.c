@@ -73,24 +73,6 @@ struct Tc4xI2c {
     uint32_t pos;           /* RX bytes handed out */
 };
 
-/*
- * The whole-transfer Tc4xI2cSlaveOps on the bus: written bytes are
- * collected until the transfer ends; the TC4x controller reads a whole
- * transfer through the ops at once, as it knows its length.
- */
-OBJECT_DECLARE_SIMPLE_TYPE(Tc4xI2cLegacy, TC4X_I2C_LEGACY)
-
-struct Tc4xI2cLegacy {
-    I2CSlave parent_obj;
-
-    const Tc4xI2cSlaveOps *ops;
-    void *opaque;
-    bool started;
-    bool sending;
-    uint8_t buf[I2C_XFER_MAX];
-    unsigned len;
-};
-
 static const uint32_t i2c_bases[TC4X_I2C_COUNT] = {
     A_I2C0_CLC1, A_I2C1_CLC1, A_I2C2_CLC1,
 };
@@ -122,30 +104,12 @@ static void i2c_request(Tc4xI2c *c, uint32_t remaining)
                                             R_I2C_RIS_SREQ_INT_MASK;
 }
 
-/* The slave the bus addresses, if it is a Tc4xI2cSlaveOps one */
-static Tc4xI2cLegacy *i2c_legacy_current(I2CBus *bus)
-{
-    I2CNode *node = QLIST_FIRST(&bus->current_devs);
-
-    return node ? (Tc4xI2cLegacy *)object_dynamic_cast(OBJECT(node->elt),
-                                                       TYPE_TC4X_I2C_LEGACY) :
-                  NULL;
-}
-
 static void i2c_finish_read(Tc4xI2c *c, unsigned addr)
 {
-    Tc4xI2cLegacy *l = i2c_legacy_current(c->bus);
-
     c->len = MIN(c->mrps, I2C_XFER_MAX);
     c->pos = 0;
-    if (l) {
-        if (c->len) {
-            l->ops->read(l->opaque, c->buf, c->len);
-        }
-    } else {
-        for (uint32_t i = 0; i < c->len; i++) {
-            c->buf[i] = i2c_recv(c->bus);
-        }
+    for (uint32_t i = 0; i < c->len; i++) {
+        c->buf[i] = i2c_recv(c->bus);
     }
     i2c_end_transfer(c->bus);
     trace_tc4x_i2c_transfer(c->index, addr, true, c->len, true);
@@ -361,7 +325,7 @@ static MemTxResult tc4x_i2c_read(void *opaque, hwaddr off, uint64_t *data,
         *data = extract32(val, (off & 3) * 8, size * 8);
     } else {
         *data = tc4x_sfr_store_access_read(c->sfr, i2c_bases[c->index] + off,
-                                           size, attrs);
+                                           size);
     }
     return MEMTX_OK;
 }
@@ -377,7 +341,7 @@ static MemTxResult tc4x_i2c_write(void *opaque, hwaddr off, uint64_t val,
     }
     if (!i2c_serves_write(off & ~3u)) {
         tc4x_sfr_store_access_write(c->sfr, i2c_bases[c->index] + off, val,
-                                    size, attrs);
+                                    size);
     } else if (size != 4 || (off & 3)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "tc4x-i2c%u: %u-byte write at 0x%" HWADDR_PRIx
@@ -463,120 +427,6 @@ static void tc4x_i2c_class_init(ObjectClass *oc, const void *data)
     device_class_set_props(dc, tc4x_i2c_properties);
 }
 
-static int tc4x_i2c_legacy_event(I2CSlave *s, enum i2c_event event)
-{
-    Tc4xI2cLegacy *l = TC4X_I2C_LEGACY(s);
-
-    switch (event) {
-    case I2C_START_SEND:
-    case I2C_START_RECV:
-        if (l->ops->start && !l->ops->start(l->opaque,
-                                            event == I2C_START_RECV)) {
-            return -1;
-        }
-        l->started = true;
-        l->sending = event == I2C_START_SEND;
-        l->len = 0;
-        return 0;
-    case I2C_FINISH:
-        if (l->started) {
-            if (l->sending) {
-                l->ops->write(l->opaque, l->buf, l->len);
-            }
-            if (l->ops->stop) {
-                l->ops->stop(l->opaque);
-            }
-            l->started = false;
-        }
-        return 0;
-    default:
-        return 0;
-    }
-}
-
-static int tc4x_i2c_legacy_send(I2CSlave *s, uint8_t data)
-{
-    Tc4xI2cLegacy *l = TC4X_I2C_LEGACY(s);
-
-    if (l->len >= sizeof(l->buf)) {
-        return -1;
-    }
-    l->buf[l->len++] = data;
-    return 0;
-}
-
-/* Masters other than the TC4x controller read byte by byte */
-static uint8_t tc4x_i2c_legacy_recv(I2CSlave *s)
-{
-    Tc4xI2cLegacy *l = TC4X_I2C_LEGACY(s);
-    uint8_t data;
-
-    l->ops->read(l->opaque, &data, 1);
-    return data;
-}
-
-static const VMStateDescription vmstate_tc4x_i2c_legacy = {
-    .name = TYPE_TC4X_I2C_LEGACY,
-    .unmigratable = 1,
-};
-
-static void tc4x_i2c_legacy_class_init(ObjectClass *oc, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(oc);
-    I2CSlaveClass *sc = I2C_SLAVE_CLASS(oc);
-
-    dc->desc = "TC4x board I2C slave (Tc4xI2cSlaveOps)";
-    /* created by tc4x_i2c_attach() */
-    dc->user_creatable = false;
-    dc->vmsd = &vmstate_tc4x_i2c_legacy;
-    sc->event = tc4x_i2c_legacy_event;
-    sc->send = tc4x_i2c_legacy_send;
-    sc->recv = tc4x_i2c_legacy_recv;
-}
-
-void tc4x_i2c_attach(Tc4xSoc *soc, unsigned bus, uint8_t addr,
-                     const Tc4xI2cSlaveOps *ops, void *opaque)
-{
-    BusChild *kid;
-    Tc4xI2c *c;
-    I2CBus *b;
-    I2CSlave *dev;
-    Tc4xI2cLegacy *l;
-
-    if (bus >= TC4X_I2C_COUNT || addr > 0x7F) {
-        error_setg(&error_fatal, "tc4x-i2c: no slave address 0x%02x on I2C%u",
-                   addr, bus);
-        return;
-    }
-    c = tc4x_soc_i2c(soc, bus);
-    b = c->bus;
-    QTAILQ_FOREACH(kid, &BUS(b)->children, sibling) {
-        I2CSlave *s = I2C_SLAVE(kid->child);
-
-        if (s->address != addr) {
-            continue;
-        }
-        l = (Tc4xI2cLegacy *)object_dynamic_cast(OBJECT(s),
-                                                 TYPE_TC4X_I2C_LEGACY);
-        if (!l) {
-            g_autofree char *path = object_get_canonical_path(OBJECT(s));
-
-            error_setg(&error_fatal, "tc4x-i2c: I2C%u address 0x%02x is "
-                       "taken by %s", bus, addr, path);
-            return;
-        }
-        l->ops = ops;
-        l->opaque = opaque;
-        return;
-    }
-    dev = i2c_slave_new(TYPE_TC4X_I2C_LEGACY, addr);
-    l = TC4X_I2C_LEGACY(dev);
-    l->ops = ops;
-    l->opaque = opaque;
-    object_property_add_child(OBJECT(c), "legacy[*]", OBJECT(dev));
-    i2c_slave_realize_and_unref(dev, b, &error_fatal);
-}
-
 static const TypeInfo tc4x_i2c_types[] = {
     {
         .name = TYPE_TC4X_I2C,
@@ -584,11 +434,6 @@ static const TypeInfo tc4x_i2c_types[] = {
         .instance_size = sizeof(Tc4xI2c),
         .instance_init = tc4x_i2c_init,
         .class_init = tc4x_i2c_class_init,
-    }, {
-        .name = TYPE_TC4X_I2C_LEGACY,
-        .parent = TYPE_I2C_SLAVE,
-        .instance_size = sizeof(Tc4xI2cLegacy),
-        .class_init = tc4x_i2c_legacy_class_init,
     },
 };
 

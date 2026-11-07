@@ -29,6 +29,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/resettable.h"
 #include "hw/i2c/i2c.h"
+#include "hw/net/tc4x_geth.h"
 #include "hw/tricore/tc4x.h"
 #include "hw/tricore/tc4x_i2c.h"
 #include "hw/tricore/tc4x_machine.h"

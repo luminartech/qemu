@@ -131,11 +131,6 @@ typedef struct Tc4xPacerStats {
     uint32_t scale;             /* scale applied while driven */
 } Tc4xPacerStats;
 
-/* A pacer for @cfg and @ops on the tc4x SoC, disabled */
-typedef struct Tc4xSoc Tc4xSoc;
-Tc4xPacer *tc4x_pacer_new(Tc4xSoc *soc, const Tc4xPacerConfig *cfg,
-                          const Tc4xPacerOps *ops, void *opaque);
-
 /* A pacer on another host, e.g. a test fake */
 Tc4xPacer *tc4x_pacer_create(const Tc4xPacerHost *host, void *host_opaque,
                              const Tc4xPacerConfig *cfg,

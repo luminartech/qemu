@@ -118,10 +118,4 @@ struct Tc4xQspiPeripheralClass {
     void (*frame)(Tc4xQspiPeripheral *p, uint32_t bacon);
 };
 
-/*
- * A peripheral of the Tc4xQspiSlaveOps (tc4x.h).  Created by
- * tc4x_qspi_attach() only.
- */
-#define TYPE_TC4X_QSPI_LEGACY "tc4x-qspi-legacy"
-
 #endif

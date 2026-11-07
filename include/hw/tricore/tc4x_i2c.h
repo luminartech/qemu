@@ -30,10 +30,4 @@ uint32_t tc4x_i2c_base(unsigned n);
 /* The controller's bus */
 I2CBus *tc4x_i2c_bus(Tc4xI2c *c);
 
-/*
- * A slave of the whole-transfer Tc4xI2cSlaveOps (tc4x.h) on an I2C bus.
- * Created by tc4x_i2c_attach() only.
- */
-#define TYPE_TC4X_I2C_LEGACY "tc4x-i2c-legacy"
-
 #endif

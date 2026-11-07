@@ -83,21 +83,7 @@ struct Tc4xQspi {
     int sel;                /* chip select of the frame, -1: none */
     uint32_t bacon;         /* BACON entry of the frames */
     bool bacon_valid;       /* a BACON entry was written since reset */
-    bool rx_fed;            /* receive data fed by board code */
     bool dma_busy;          /* hardware-request DMA job in progress */
-};
-
-/*
- * The Tc4xQspiSlaveOps on the bus: frame() and transfer() call the
- * board's frame and word ops
- */
-OBJECT_DECLARE_SIMPLE_TYPE(Tc4xQspiLegacy, TC4X_QSPI_LEGACY)
-
-struct Tc4xQspiLegacy {
-    Tc4xQspiPeripheral parent_obj;
-
-    const Tc4xQspiSlaveOps *ops;
-    void *opaque;
 };
 
 uint32_t tc4x_qspi_base(unsigned n)
@@ -187,8 +173,8 @@ static void qspi_dma_kick(Tc4xQspi *q)
     uint32_t mccon;
     bool ran;
 
-    if (q->dma_busy || q->rx_fed || !q->dma) {
-        return;     /* written by the transmit list itself / fed by a board */
+    if (q->dma_busy || !q->dma) {
+        return;     /* written by the transmit list itself */
     }
     if (!bql_locked()) {
         if (!qspi_dma_armed(q)) {
@@ -287,7 +273,7 @@ static void qspi_frame_end(Tc4xQspi *q)
     trace_tc4x_qspi_frame_end(q->index, q->sel, pt);
     qemu_irq_raise(q->cs[q->sel]);
     q->sel = -1;
-    if (pt && !q->dma_busy && !q->rx_fed && !qspi_dma_armed(q)) {
+    if (pt && !q->dma_busy && !qspi_dma_armed(q)) {
         qspi_cpu_event(q, TC4X_QSPI_IRQ_PT);
     }
 }
@@ -393,7 +379,7 @@ static MemTxResult tc4x_qspi_read(void *opaque, hwaddr off, uint64_t *data,
     } else {
         *data = tc4x_sfr_store_access_read(q->sfr,
                                            tc4x_qspi_base(q->index) + off,
-                                           size, attrs);
+                                           size);
         return MEMTX_OK;
     }
     *data = extract32(val, (off & 3) * 8, size * 8);
@@ -431,12 +417,12 @@ static MemTxResult tc4x_qspi_write(void *opaque, hwaddr off, uint64_t val,
                           "tc4x-qspi%u: %u-byte write at 0x%" HWADDR_PRIx
                           " ignored\n", q->index, size, off);
         } else {
-            tc4x_sfr_store_access_write(q->sfr, addr, val, size, attrs);
+            tc4x_sfr_store_access_write(q->sfr, addr, val, size);
         }
         return MEMTX_OK;
     }
     if (!served && tc4x_sfr_store_bql_only(q->sfr, addr)) {
-        tc4x_sfr_store_access_write(q->sfr, addr, val, size, attrs);
+        tc4x_sfr_store_access_write(q->sfr, addr, val, size);
         return MEMTX_OK;
     }
     if (!bql_locked()) {
@@ -630,98 +616,6 @@ static void tc4x_qspi_peripheral_class_init(ObjectClass *oc, const void *data)
     sc->cs_polarity = SSI_CS_LOW;
 }
 
-static void tc4x_qspi_legacy_frame(Tc4xQspiPeripheral *p, uint32_t bacon)
-{
-    Tc4xQspiLegacy *l = TC4X_QSPI_LEGACY(p);
-
-    l->ops->frame(l->opaque, bacon);
-}
-
-static uint32_t tc4x_qspi_legacy_transfer(SSIPeripheral *s, uint32_t val)
-{
-    Tc4xQspiLegacy *l = TC4X_QSPI_LEGACY(s);
-
-    return l->ops->word(l->opaque, val);
-}
-
-static void tc4x_qspi_legacy_class_init(ObjectClass *oc, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(oc);
-    SSIPeripheralClass *sc = SSI_PERIPHERAL_CLASS(oc);
-    Tc4xQspiPeripheralClass *pc = TC4X_QSPI_PERIPHERAL_CLASS(oc);
-
-    dc->desc = "TC4x board QSPI slave (Tc4xQspiSlaveOps)";
-    /* created by tc4x_qspi_attach() */
-    dc->user_creatable = false;
-    sc->transfer = tc4x_qspi_legacy_transfer;
-    pc->frame = tc4x_qspi_legacy_frame;
-}
-
-void tc4x_qspi_attach(Tc4xSoc *soc, unsigned module, unsigned cs,
-                      const Tc4xQspiSlaveOps *ops, void *opaque)
-{
-    Tc4xQspi *q;
-    DeviceState *dev;
-    Tc4xQspiLegacy *l;
-
-    if (module >= TC4X_QSPI_COUNT || cs >= TC4X_QSPI_CS_COUNT) {
-        error_setg(&error_fatal, "tc4x-qspi: no chip select %u on QSPI%u",
-                   cs, module);
-        return;
-    }
-    q = tc4x_soc_qspi(soc, module);
-    dev = ssi_get_cs(q->bus, cs);
-    if (dev) {
-        l = (Tc4xQspiLegacy *)object_dynamic_cast(OBJECT(dev),
-                                                  TYPE_TC4X_QSPI_LEGACY);
-        if (!l) {
-            g_autofree char *path = object_get_canonical_path(OBJECT(dev));
-
-            error_setg(&error_fatal, "tc4x-qspi: chip select %u of QSPI%u "
-                       "is taken by %s", cs, module, path);
-            return;
-        }
-        QEMU_LOCK_GUARD(&q->lock);
-        l->ops = ops;
-        l->opaque = opaque;
-        return;
-    }
-    dev = qdev_new(TYPE_TC4X_QSPI_LEGACY);
-    l = TC4X_QSPI_LEGACY(dev);
-    l->ops = ops;
-    l->opaque = opaque;
-    qdev_prop_set_uint8(dev, "cs", cs);
-    object_property_add_child(OBJECT(q), "legacy[*]", OBJECT(dev));
-    tc4x_qspi_realize_peripheral(q, dev, &error_fatal);
-}
-
-void tc4x_qspi_set_rx_fed(Tc4xSoc *soc, unsigned module, bool fed)
-{
-    Tc4xQspi *q;
-
-    if (module >= TC4X_QSPI_COUNT) {
-        error_setg(&error_fatal, "tc4x-qspi: no QSPI%u", module);
-        return;
-    }
-    q = tc4x_soc_qspi(soc, module);
-    QEMU_LOCK_GUARD(&q->lock);
-    q->rx_fed = fed;
-}
-
-void tc4x_qspi_lock(Tc4xSoc *soc)
-{
-    for (unsigned n = 0; n < TC4X_QSPI_COUNT; n++) {
-        qemu_rec_mutex_lock(&tc4x_soc_qspi(soc, n)->lock);
-    }
-}
-
-void tc4x_qspi_unlock(Tc4xSoc *soc)
-{
-    for (unsigned n = TC4X_QSPI_COUNT; n-- > 0;) {
-        qemu_rec_mutex_unlock(&tc4x_soc_qspi(soc, n)->lock);
-    }
-}
-
 static const TypeInfo tc4x_qspi_types[] = {
     {
         .name = TYPE_TC4X_QSPI_BUS,
@@ -741,11 +635,6 @@ static const TypeInfo tc4x_qspi_types[] = {
         .class_size = sizeof(Tc4xQspiPeripheralClass),
         .class_init = tc4x_qspi_peripheral_class_init,
         .abstract = true,
-    }, {
-        .name = TYPE_TC4X_QSPI_LEGACY,
-        .parent = TYPE_TC4X_QSPI_PERIPHERAL,
-        .instance_size = sizeof(Tc4xQspiLegacy),
-        .class_init = tc4x_qspi_legacy_class_init,
     },
 };
 

@@ -273,52 +273,10 @@ static void reg_set(Tc4xSoc *s, uint32_t addr, uint32_t val)
     tc4x_sfr_store_set(s->sfr, addr, val);
 }
 
-uint32_t tc4x_reg_get(Tc4xSoc *s, uint32_t addr)
-{
-    return tc4x_ir_is_src(addr) ? tc4x_ir_src_get(s->ir, addr) :
-                                  reg_get(s, addr);
-}
-
-void tc4x_reg_set(Tc4xSoc *s, uint32_t addr, uint32_t val)
-{
-    if (tc4x_ir_is_src(addr)) {
-        tc4x_ir_src_set(s->ir, addr, val);
-    } else {
-        reg_set(s, addr, val);
-    }
-}
-
-void tc4x_reg_or(Tc4xSoc *s, uint32_t addr, uint32_t bits)
-{
-    assert(!tc4x_ir_is_src(addr));
-    tc4x_sfr_store_or(s->sfr, addr, bits);
-}
-
-uint32_t tc4x_reg_cmpxchg(Tc4xSoc *s, uint32_t addr, uint32_t old,
-                          uint32_t val)
-{
-    return tc4x_sfr_store_cmpxchg(s->sfr, addr, old, val);
-}
-
 /* A hardware service request of the node at @src (any thread) */
 static void src_raise(Tc4xSoc *s, uint32_t src)
 {
     qemu_irq_raise(tc4x_ir_src(s->ir, src));
-}
-
-void tc4x_irq_raise(Tc4xSoc *s, uint32_t src)
-{
-    qemu_irq_pulse(tc4x_ir_src(s->ir, src));
-}
-
-int64_t tc4x_guest_ns(Tc4xSoc *s)
-{
-    return tc4x_timebase_ns(s->timebase);
-}
-
-int64_t tc4x_host_ns_for_guest(Tc4xSoc *s, int64_t guest_ns)
-{
-    return tc4x_timebase_host_ns(s->timebase, guest_ns);
 }
 
 static uint32_t asclin_reg(unsigned n, uint32_t off)
@@ -1065,29 +1023,6 @@ static const Tc4xSfrModelOps soc_sfr_models = {
     .write = soc_sfr_write,
 };
 
-void tc4x_sfr_add_write_hook(Tc4xSoc *s, uint32_t addr, Tc4xSfrWriteFn fn,
-                             void *opaque)
-{
-    tc4x_sfr_store_add_write_hook(s->sfr, addr, fn, opaque);
-}
-
-void tc4x_sfr_add_read_hook(Tc4xSoc *s, uint32_t addr, Tc4xSfrReadFn fn,
-                            void *opaque)
-{
-    tc4x_sfr_store_add_read_hook(s->sfr, addr, fn, opaque);
-}
-
-void tc4x_time_add_retime_notifier(Tc4xSoc *s, Tc4xRetimeFn fn, void *opaque)
-{
-    tc4x_timebase_add_retime_notifier(s->timebase, fn, opaque);
-}
-
-Tc4xPacer *tc4x_pacer_new(Tc4xSoc *s, const Tc4xPacerConfig *cfg,
-                          const Tc4xPacerOps *ops, void *opaque)
-{
-    return tc4x_timebase_new_pacer(s->timebase, cfg, ops, opaque);
-}
-
 /* Register commands act on the store only: else reply err */
 static bool sim_store_backed(Tc4xSoc *s, uint32_t addr, GString *out)
 {
@@ -1251,34 +1186,6 @@ Tc4xFlashState *tc4x_soc_flash(Tc4xSoc *s)
     return &s->flash;
 }
 
-bool tc4x_flash_kept(Tc4xSoc *s)
-{
-    return tc4x_flash_is_kept(&s->flash);
-}
-
-void tc4x_flash_read(Tc4xSoc *s, Tc4xFlash flash, uint64_t off, void *buf,
-                     uint64_t len)
-{
-    tc4x_flash_storage_read(&s->flash, flash, off, buf, len);
-}
-
-void tc4x_flash_write(Tc4xSoc *s, Tc4xFlash flash, uint64_t off,
-                      const void *buf, uint64_t len)
-{
-    tc4x_flash_storage_write(&s->flash, flash, off, buf, len);
-}
-
-void tc4x_flash_fill(Tc4xSoc *s, Tc4xFlash flash, uint64_t off,
-                     uint8_t value, uint64_t len)
-{
-    tc4x_flash_storage_fill(&s->flash, flash, off, value, len);
-}
-
-void tc4x_flash_set_locate(Tc4xSoc *s, Tc4xFlashLocateFn fn, void *opaque)
-{
-    tc4x_flash_set_locate_fn(&s->flash, fn, opaque);
-}
-
 void tc4x_soc_set_boot_pc(Tc4xSoc *s, uint32_t pc)
 {
     s->boot_pc_board = pc;
@@ -1297,41 +1204,6 @@ void tc4x_soc_start_core(Tc4xSoc *s, int core, uint32_t pc)
 void tc4x_soc_release_boot(Tc4xSoc *s)
 {
     tricore_cpu_release_boot_halt(s->cpu[0], s->cpu[0]->env.PC);
-}
-
-void tc4x_nmi(Tc4xSoc *s, int core)
-{
-    qemu_irq_pulse(qdev_get_gpio_in_named(DEVICE(s->ir), "nmi", core));
-}
-
-int tc4x_access_core(Tc4xSoc *s)
-{
-    MemTxAttrs attrs = tc4x_sfr_store_hook_attrs(s->sfr);
-
-    if (!attrs.unspecified) {
-        return tc4x_master_core(attrs);
-    }
-    for (int c = 0; current_cpu && c < TC4X_NUM_CORES; c++) {
-        if (current_cpu == CPU(s->cpu[c])) {
-            return c;
-        }
-    }
-    return -1;
-}
-
-void tc4x_dmu_set_hook(Tc4xSoc *s, Tc4xDmuHookFn fn, void *opaque)
-{
-    tc4x_flash_set_hook_fn(&s->flash, fn, opaque);
-}
-
-void tc4x_dmu_error(Tc4xSoc *s, uint32_t err)
-{
-    tc4x_flash_dmu_error_running(&s->flash, err);
-}
-
-void tc4x_pflash_set_maps(Tc4xSoc *s, const Tc4xPflashMap *maps, unsigned n)
-{
-    tc4x_flash_set_maps(&s->flash, maps, n);
 }
 
 static void tc4x_soc_reset_hold(Object *obj, ResetType type)
@@ -1401,12 +1273,6 @@ MemoryRegion *tc4x_soc_ram(Tc4xSoc *s, unsigned ram, hwaddr *base)
     }
     *base = TC4X_CORE_RAM_BASE(ram);
     return s->core_ram[ram];
-}
-
-void tc4x_geth_attach(Tc4xSoc *s, unsigned port, uint8_t addr,
-                      const Tc4xGethPhyOps *ops, void *opaque)
-{
-    tc4x_geth_attach_phy(s->geth, port, addr, ops, opaque);
 }
 
 /* Register write semantics and kernel resets; later entries replace earlier */

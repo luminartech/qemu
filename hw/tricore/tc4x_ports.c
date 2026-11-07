@@ -57,16 +57,7 @@ typedef struct Tc4xPortLines {
     unsigned n;
 } Tc4xPortLines;
 
-typedef struct Tc4xPortListener {
-    unsigned port;
-    Tc4xGpioListenerFn fn;
-    void *opaque;
-} Tc4xPortListener;
-
-/*
- * Locking: out, in and driven are atomic, changed by any thread.
- * listeners and listened are set during machine init only.
- */
+/* Locking: out, in and driven are atomic, changed by any thread */
 struct Tc4xPorts {
     SysBusDevice parent_obj;
 
@@ -81,8 +72,6 @@ struct Tc4xPorts {
     uint32_t out[TC4X_PORT_COUNT];      /* output latch */
     uint32_t in[TC4X_PORT_COUNT];       /* levels driven from outside */
     uint32_t driven[TC4X_PORT_COUNT];   /* pins driven from outside */
-    GArray *listeners;                  /* Tc4xPortListener */
-    uint64_t listened;                  /* ports with a listener */
 };
 
 uint32_t tc4x_ports_base(void)
@@ -144,12 +133,9 @@ static uint32_t port_in(Tc4xPorts *p, unsigned n)
            (qatomic_read(&p->in[n]) & driven);
 }
 
-/* Changes of port @n's latch go to output lines or listeners */
+/* Changes of port @n's latch go to output lines */
 static bool port_needs_bql(Tc4xPorts *p, unsigned n)
 {
-    if (p->listened & BIT_ULL(n)) {
-        return true;
-    }
     for (unsigned pin = 0; pin < TC4X_PORT_PINS; pin++) {
         if (p->out_line[n][pin]) {
             return true;
@@ -300,14 +286,6 @@ static void port_changed(Tc4xPorts *p, unsigned n, uint32_t old)
         return;
     }
     trace_tc4x_ports_out(n, old, out);
-    for (unsigned i = 0; i < p->listeners->len; i++) {
-        Tc4xPortListener *l = &g_array_index(p->listeners, Tc4xPortListener,
-                                             i);
-
-        if (l->port == n) {
-            l->fn(l->opaque, n, old, out);
-        }
-    }
     for (unsigned pin = 0; pin < TC4X_PORT_PINS; pin++) {
         if (diff & BIT(pin)) {
             qemu_set_irq(p->out_line[n][pin], (out >> pin) & 1);
@@ -327,7 +305,7 @@ static MemTxResult tc4x_ports_read(void *opaque, hwaddr off, uint64_t *data,
         return MEMTX_ERROR;
     }
     if (!ports_serves(reg & ~3u)) {
-        *data = tc4x_sfr_store_access_read(p->sfr, addr, size, attrs);
+        *data = tc4x_sfr_store_access_read(p->sfr, addr, size);
     } else {
         *data = extract32(port_read_word(p, n, reg & ~3u, addr & ~3u),
                           (off & 3) * 8, size * 8);
@@ -337,7 +315,7 @@ static MemTxResult tc4x_ports_read(void *opaque, hwaddr off, uint64_t *data,
 
 /*
  * Writes run on the vCPU thread without the BQL, unless the port's latch
- * changes go to output lines or listeners.  A write of less than a word
+ * changes go to output lines.  A write of less than a word
  * changes only its bytes (port_write_part); into the write-only registers
  * it merges into 0.
  */
@@ -356,7 +334,7 @@ static MemTxResult tc4x_ports_write(void *opaque, hwaddr off, uint64_t val,
     }
     if (!ports_serves(reg)) {
         tc4x_sfr_store_access_write(p->sfr, PORTS_BASE + off, val,
-                                    size, attrs);
+                                    size);
         return MEMTX_OK;
     }
     if (!port_needs_bql(p, n)) {
@@ -376,37 +354,6 @@ static const MemoryRegionOps tc4x_ports_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
-
-void tc4x_ports_add_listener(Tc4xPorts *p, unsigned port,
-                             Tc4xGpioListenerFn fn, void *opaque)
-{
-    Tc4xPortListener l = { .port = port, .fn = fn, .opaque = opaque };
-
-    if (port >= TC4X_PORT_COUNT) {
-        error_setg(&error_fatal, "tc4x-ports: no port P%02u", port);
-        return;
-    }
-    g_array_append_val(p->listeners, l);
-    p->listened |= BIT_ULL(port);
-}
-
-bool tc4x_gpio_out(Tc4xSoc *soc, unsigned port, unsigned pin)
-{
-    return tc4x_ports_out(tc4x_soc_ports(soc), port, pin);
-}
-
-void tc4x_gpio_set_input(Tc4xSoc *soc, unsigned port, unsigned pin,
-                         int level)
-{
-    assert(port < TC4X_PORT_COUNT && pin < TC4X_PORT_PINS);
-    tc4x_ports_drive(tc4x_soc_ports(soc), port, pin, level);
-}
-
-void tc4x_gpio_add_listener(Tc4xSoc *soc, unsigned port,
-                            Tc4xGpioListenerFn fn, void *opaque)
-{
-    tc4x_ports_add_listener(tc4x_soc_ports(soc), port, fn, opaque);
-}
 
 /* gpio PORT PIN 0|1|release: drive or let go of an input */
 static bool tc4x_ports_sim_run(Tc4xSimCommands *obj, int argc, char **argv,
@@ -475,12 +422,6 @@ static void tc4x_ports_init(Object *obj)
                                             &p->lines[n], drive,
                                             TC4X_PORT_PINS);
     }
-    p->listeners = g_array_new(false, false, sizeof(Tc4xPortListener));
-}
-
-static void tc4x_ports_finalize(Object *obj)
-{
-    g_array_free(TC4X_PORTS(obj)->listeners, true);
 }
 
 static void tc4x_ports_realize(DeviceState *dev, Error **errp)
@@ -547,7 +488,6 @@ static const TypeInfo tc4x_ports_types[] = {
         .parent = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(Tc4xPorts),
         .instance_init = tc4x_ports_init,
-        .instance_finalize = tc4x_ports_finalize,
         .class_init = tc4x_ports_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { TYPE_TC4X_SIM_COMMANDS },

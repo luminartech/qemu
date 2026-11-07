@@ -55,62 +55,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(Tc4xGethState, TC4X_GETH)
 
 #define TC4X_GETH_PHY_ADDR_MAX 31u
 
-/* A PHY attached by tc4x_geth_attach_phy(): calls its operations */
-#define TYPE_TC4X_GETH_PHY_LEGACY "tc4x-geth-phy-legacy"
-OBJECT_DECLARE_SIMPLE_TYPE(Tc4xGethPhyLegacy, TC4X_GETH_PHY_LEGACY)
-
-struct Tc4xGethPhyLegacy {
-    Object parent_obj;
-
-    const Tc4xGethPhyOps *ops;
-    void *opaque;
-};
-
-static uint16_t geth_phy_legacy_read22(Tc4xGethPhy *phy, unsigned reg)
-{
-    Tc4xGethPhyLegacy *l = TC4X_GETH_PHY_LEGACY(phy);
-
-    return l->ops->read22(l->opaque, reg);
-}
-
-static void geth_phy_legacy_write22(Tc4xGethPhy *phy, unsigned reg,
-                                    uint16_t val)
-{
-    Tc4xGethPhyLegacy *l = TC4X_GETH_PHY_LEGACY(phy);
-
-    l->ops->write22(l->opaque, reg, val);
-}
-
-static uint16_t geth_phy_legacy_read45(Tc4xGethPhy *phy, unsigned mmd,
-                                       unsigned reg)
-{
-    Tc4xGethPhyLegacy *l = TC4X_GETH_PHY_LEGACY(phy);
-
-    return l->ops->read45(l->opaque, mmd, reg);
-}
-
-static void geth_phy_legacy_write45(Tc4xGethPhy *phy, unsigned mmd,
-                                    unsigned reg, uint16_t val)
-{
-    Tc4xGethPhyLegacy *l = TC4X_GETH_PHY_LEGACY(phy);
-
-    l->ops->write45(l->opaque, mmd, reg, val);
-}
-
-/*
- * A legacy PHY resets with the controller; a PHY device resets with its
- * own reset
- */
-static void geth_phy_legacy_reset(Tc4xGethPhy *phy)
-{
-    Tc4xGethPhyLegacy *l = (Tc4xGethPhyLegacy *)
-        object_dynamic_cast(OBJECT(phy), TYPE_TC4X_GETH_PHY_LEGACY);
-
-    if (l && l->ops->reset) {
-        l->ops->reset(l->opaque);
-    }
-}
-
 #define R_CLC                 0x0000u
 #define R_RST_CTRLA           0x000Cu
 #define R_RST_CTRLB           0x0010u
@@ -1024,7 +968,6 @@ static void geth_reset_hold(Object *obj, ResetType type)
     for (int p = 0; p < TC4X_GETH_NUM_PORTS; p++) {
         Tc4xGethPort *port = &s->port[p];
 
-        geth_phy_legacy_reset(port->phy);
         port->ptp_offset_ns = 0;
     }
     geth_core_reset(s);
@@ -1480,16 +1423,6 @@ static void geth_class_init(ObjectClass *klass, const void *data)
     set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
 }
 
-static void geth_phy_legacy_class_init(ObjectClass *oc, const void *data)
-{
-    Tc4xGethPhyClass *pc = TC4X_GETH_PHY_CLASS(oc);
-
-    pc->read22 = geth_phy_legacy_read22;
-    pc->write22 = geth_phy_legacy_write22;
-    pc->read45 = geth_phy_legacy_read45;
-    pc->write45 = geth_phy_legacy_write45;
-}
-
 static const TypeInfo geth_types[] = {
     {
         .name = TYPE_TC4X_GETH,
@@ -1504,35 +1437,10 @@ static const TypeInfo geth_types[] = {
         .name = TYPE_TC4X_GETH_PORT_BACKEND,
         .parent = TYPE_INTERFACE,
         .class_size = sizeof(Tc4xGethPortBackendClass),
-    }, {
-        .name = TYPE_TC4X_GETH_PHY_LEGACY,
-        .parent = TYPE_OBJECT,
-        .instance_size = sizeof(Tc4xGethPhyLegacy),
-        .class_init = geth_phy_legacy_class_init,
-        .interfaces = (const InterfaceInfo[]) {
-            { TYPE_TC4X_GETH_PHY },
-            { }
-        },
     },
 };
 
 DEFINE_TYPES(geth_types)
-
-void tc4x_geth_attach_phy(DeviceState *dev, unsigned port, uint8_t addr,
-                          const Tc4xGethPhyOps *ops, void *opaque)
-{
-    Tc4xGethState *s = TC4X_GETH(dev);
-    Tc4xGethPhyLegacy *l;
-
-    assert(port < TC4X_GETH_NUM_PORTS && addr <= TC4X_GETH_PHY_ADDR_MAX);
-    l = TC4X_GETH_PHY_LEGACY(object_new(TYPE_TC4X_GETH_PHY_LEGACY));
-    l->ops = ops;
-    l->opaque = opaque;
-    object_property_add_child(OBJECT(dev), "legacy-phy[*]", OBJECT(l));
-    object_unref(OBJECT(l));
-    s->port[port].phy_addr = addr;
-    s->port[port].phy = TC4X_GETH_PHY(l);
-}
 
 void tc4x_geth_configure_nics(DeviceState *dev)
 {
